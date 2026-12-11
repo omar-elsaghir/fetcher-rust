@@ -9,7 +9,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 #[cfg(windows)]
@@ -562,7 +562,6 @@ pub fn build_download_args(
             .unwrap_or_else(|| "inf".to_string());
         args.push("--download-sections".to_string());
         args.push(format!("*{s_expr}-{e_expr}"));
-        args.push("--force-keyframes-at-cuts".to_string());
     }
 
     if options.embed_metadata && options.format != FormatOption::SingleStreamMp4 {
@@ -674,41 +673,73 @@ pub async fn download_media(
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+
+    fn spawn_stream_reader<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
+        mut reader: R,
+        tx: tokio::sync::mpsc::UnboundedSender<String>,
+    ) {
+        tokio::spawn(async move {
+            let mut buf = [0_u8; 4096];
+            let mut pending = Vec::<u8>::new();
+            loop {
+                match reader.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        for &b in &buf[..n] {
+                            if b == b'\n' || b == b'\r' {
+                                if !pending.is_empty() {
+                                    let line = String::from_utf8_lossy(&pending).trim().to_string();
+                                    pending.clear();
+                                    if !line.is_empty() && tx.send(line).is_err() {
+                                        return;
+                                    }
+                                }
+                            } else {
+                                pending.push(b);
+                            }
+                        }
+                    }
+                }
+            }
+            if !pending.is_empty() {
+                let line = String::from_utf8_lossy(&pending).trim().to_string();
+                if !line.is_empty() {
+                    let _ = tx.send(line);
+                }
+            }
+        });
+    }
+
+    if let Some(out) = stdout {
+        spawn_stream_reader(out, tx.clone());
+    }
+    if let Some(err) = stderr {
+        spawn_stream_reader(err, tx.clone());
+    }
+    drop(tx);
+
     let mut recent_lines = Vec::new();
     let mut detected_path: Option<String> = None;
     let mut current_pct = 0_u8;
 
-    if let Some(out) = stdout {
-        let mut reader = BufReader::new(out).lines();
-        while let Ok(Some(line)) = reader.next_line().await {
-            if cancel_flag.load(Ordering::Relaxed) {
-                let _ = child.kill().await;
-                break;
-            }
-            emit_log(&line);
-            if recent_lines.len() >= 30 {
-                recent_lines.remove(0);
-            }
-            recent_lines.push(line.clone());
-
-            if let Some(p) = extract_output_path(&line) {
-                detected_path = Some(p);
-            }
-            if let Some((pct, stage, detail)) = parse_progress_line(&line, current_pct) {
-                current_pct = pct;
-                emit_prog(pct, &stage, &detail);
-            }
+    while let Some(line) = rx.recv().await {
+        if cancel_flag.load(Ordering::Relaxed) {
+            let _ = child.kill().await;
+            break;
         }
-    }
+        emit_log(&line);
+        if recent_lines.len() >= 30 {
+            recent_lines.remove(0);
+        }
+        recent_lines.push(line.clone());
 
-    if let Some(err) = stderr {
-        let mut reader = BufReader::new(err).lines();
-        while let Ok(Some(line)) = reader.next_line().await {
-            emit_log(&line);
-            if recent_lines.len() >= 30 {
-                recent_lines.remove(0);
-            }
-            recent_lines.push(line);
+        if let Some(p) = extract_output_path(&line) {
+            detected_path = Some(p);
+        }
+        if let Some((pct, stage, detail)) = parse_progress_line(&line, current_pct) {
+            current_pct = pct;
+            emit_prog(pct, &stage, &detail);
         }
     }
 
@@ -821,6 +852,19 @@ pub fn parse_progress_line(line: &str, fallback_pct: u8) -> Option<(u8, String, 
     }
     if line.starts_with("[MoveFiles]") {
         return Some((fallback_pct.max(99), "Moving final file to destination...".to_string(), String::new()));
+    }
+    if line.contains("time=") && (line.contains("bitrate=") || line.contains("speed=")) {
+        if let Ok(ff_re) = Regex::new(r"time=(\d+:\d+:\d+(?:\.\d+)?)") {
+            if let Some(cap) = ff_re.captures(line) {
+                if let Some(m) = cap.get(1) {
+                    return Some((
+                        fallback_pct.max(30),
+                        "Processing stream with FFmpeg...".to_string(),
+                        format!("time {}", m.as_str()),
+                    ));
+                }
+            }
+        }
     }
     None
 }
