@@ -19,33 +19,48 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[serde(rename_all = "snake_case")]
 pub enum FormatOption {
     BestMp4,
+    Mp42160p,
+    Mp41440p,
     Mp41080p,
     Mp4720p,
     Mp4480p,
+    Mp4360p,
+    Mp4240p,
+    Mp4144p,
     BestMkv,
     SingleStreamMp4,
     AudioMp3,
     AudioM4a,
     AudioFlac,
+    AudioWav,
 }
 
 impl FormatOption {
     pub fn key_str(&self) -> &'static str {
         match self {
             Self::BestMp4 => "best_mp4",
+            Self::Mp42160p => "mp4_2160p",
+            Self::Mp41440p => "mp4_1440p",
             Self::Mp41080p => "mp4_1080p",
             Self::Mp4720p => "mp4_720p",
             Self::Mp4480p => "mp4_480p",
+            Self::Mp4360p => "mp4_360p",
+            Self::Mp4240p => "mp4_240p",
+            Self::Mp4144p => "mp4_144p",
             Self::BestMkv => "best_mkv",
             Self::SingleStreamMp4 => "single_stream_mp4",
             Self::AudioMp3 => "audio_mp3",
             Self::AudioM4a => "audio_m4a",
             Self::AudioFlac => "audio_flac",
+            Self::AudioWav => "audio_wav",
         }
     }
 
     pub fn is_audio_only(&self) -> bool {
-        matches!(self, Self::AudioMp3 | Self::AudioM4a | Self::AudioFlac)
+        matches!(
+            self,
+            Self::AudioMp3 | Self::AudioM4a | Self::AudioFlac | Self::AudioWav
+        )
     }
 
     #[allow(dead_code)]
@@ -59,20 +74,34 @@ impl FormatOption {
 
     pub fn container(&self) -> Option<&'static str> {
         match self {
-            Self::BestMp4 | Self::Mp41080p | Self::Mp4720p | Self::Mp4480p => Some("mp4"),
+            Self::BestMp4
+            | Self::Mp42160p
+            | Self::Mp41440p
+            | Self::Mp41080p
+            | Self::Mp4720p
+            | Self::Mp4480p
+            | Self::Mp4360p
+            | Self::Mp4240p
+            | Self::Mp4144p => Some("mp4"),
             Self::BestMkv => Some("mkv"),
             Self::SingleStreamMp4 => None,
             Self::AudioMp3 => Some("mp3"),
             Self::AudioM4a => Some("m4a"),
             Self::AudioFlac => Some("flac"),
+            Self::AudioWav => Some("wav"),
         }
     }
 
     pub fn max_height(&self) -> i64 {
         match self {
+            Self::Mp42160p => 2160,
+            Self::Mp41440p => 1440,
             Self::Mp41080p => 1080,
             Self::Mp4720p => 720,
             Self::Mp4480p => 480,
+            Self::Mp4360p => 360,
+            Self::Mp4240p => 240,
+            Self::Mp4144p => 144,
             _ => 0,
         }
     }
@@ -909,14 +938,20 @@ pub fn estimate_sizes_by_format(
 
     for fmt in [
         FormatOption::BestMp4,
+        FormatOption::Mp42160p,
+        FormatOption::Mp41440p,
         FormatOption::Mp41080p,
         FormatOption::Mp4720p,
         FormatOption::Mp4480p,
+        FormatOption::Mp4360p,
+        FormatOption::Mp4240p,
+        FormatOption::Mp4144p,
         FormatOption::BestMkv,
         FormatOption::SingleStreamMp4,
         FormatOption::AudioMp3,
         FormatOption::AudioM4a,
         FormatOption::AudioFlac,
+        FormatOption::AudioWav,
     ] {
         let est = match fmt {
             FormatOption::AudioMp3 => {
@@ -940,6 +975,13 @@ pub fn estimate_sizes_by_format(
             FormatOption::AudioFlac => {
                 if duration_seconds > 0.0 {
                     ((900_000.0 / 8.0) * duration_seconds).round() as i64
+                } else {
+                    best_audio_bytes
+                }
+            }
+            FormatOption::AudioWav => {
+                if duration_seconds > 0.0 {
+                    ((1_411_200.0 / 8.0) * duration_seconds).round() as i64
                 } else {
                     best_audio_bytes
                 }

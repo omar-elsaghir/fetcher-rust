@@ -210,6 +210,60 @@ pub async fn bootstrap_missing_tools(
     Ok(status)
 }
 
+pub async fn update_tools(
+    app: &AppHandle,
+    custom_ytdlp: Option<&str>,
+    custom_ffmpeg: Option<&str>,
+    update_ffmpeg: bool,
+) -> Result<ToolBundleStatus, String> {
+    let status = detect_tools(custom_ytdlp, custom_ffmpeg);
+    let dir = tools_storage_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("Could not create tools dir: {e}"))?;
+
+    let client = reqwest::Client::builder()
+        .user_agent("Fetcher/1.0")
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    let mut ytdlp_updated = false;
+    if status.yt_dlp.available {
+        emit_bootstrap(app, "Updating yt-dlp...", 15);
+        let mut cmd = tokio::process::Command::new(&status.yt_dlp.path);
+        cmd.arg("-U").stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        if let Ok(out) = cmd.output().await {
+            if out.status.success() {
+                ytdlp_updated = true;
+            }
+        }
+    }
+
+    if !ytdlp_updated {
+        emit_bootstrap(app, "Downloading latest yt-dlp.exe...", 20);
+        let file_name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
+        let url = format!("https://github.com/yt-dlp/yt-dlp/releases/latest/download/{file_name}");
+        download_file(&client, &url, &dir.join(file_name), |pct| {
+            emit_bootstrap(app, "Downloading latest yt-dlp.exe...", 20 + (pct / 3));
+        })
+        .await?;
+    }
+
+    if (update_ffmpeg || !status.ffmpeg.available) && cfg!(windows) {
+        emit_bootstrap(app, "Downloading latest FFmpeg essentials...", 55);
+        let url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+        let zip_bytes = download_bytes(&client, url, |pct| {
+            emit_bootstrap(app, "Downloading latest FFmpeg...", 55 + (pct * 2 / 5));
+        })
+        .await?;
+        emit_bootstrap(app, "Extracting ffmpeg.exe & ffprobe.exe...", 96);
+        extract_ffmpeg_from_zip(&zip_bytes, &dir)?;
+    }
+
+    emit_bootstrap(app, "Tools up to date", 100);
+    Ok(detect_tools(custom_ytdlp, custom_ffmpeg))
+}
+
 fn emit_bootstrap(app: &AppHandle, stage: &str, percent: u8) {
     let _ = app.emit(
         "tool-bootstrap",

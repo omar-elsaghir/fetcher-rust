@@ -38,20 +38,28 @@ interface UpdateInfo {
   currentVersion: string;
   latestVersion: string;
   releaseUrl: string;
+  exeDownloadUrl: string | null;
   notes: string;
   updateAvailable: boolean;
+  ytdlpLatest: string | null;
 }
 
 const FORMATS = [
   { id: "best_mp4", label: "Best Video + Audio (MP4)" },
+  { id: "mp4_2160p", label: "4K / 2160p Video + Audio (MP4)" },
+  { id: "mp4_1440p", label: "1440p Video + Audio (MP4)" },
   { id: "mp4_1080p", label: "1080p Video + Audio (MP4)" },
   { id: "mp4_720p", label: "720p Video + Audio (MP4)" },
   { id: "mp4_480p", label: "480p Video + Audio (MP4)" },
+  { id: "mp4_360p", label: "360p Video + Audio (MP4)" },
+  { id: "mp4_240p", label: "240p Video + Audio (MP4)" },
+  { id: "mp4_144p", label: "144p Video + Audio (MP4)" },
   { id: "best_mkv", label: "Best Video + Audio (MKV)" },
   { id: "single_stream_mp4", label: "Single Stream (No Merge, MP4)" },
   { id: "audio_mp3", label: "Audio Only (MP3)" },
   { id: "audio_m4a", label: "Audio Only (M4A / AAC)" },
   { id: "audio_flac", label: "Audio Only (FLAC Lossless)" },
+  { id: "audio_wav", label: "Audio Only (WAV Uncompressed)" },
 ] as const;
 
 const el = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -696,16 +704,100 @@ updatesBtn.onclick = async () => {
   updatesBtn.textContent = "Checking...";
   try {
     const info = await invoke<UpdateInfo>("check_updates", { repo: null });
-    const msg = document.createElement("div");
-    msg.textContent = info.updateAvailable
-      ? `Update available: v${info.latestVersion} (current: v${info.currentVersion})`
-      : `You are on the latest version (v${info.currentVersion}).`;
-    showModal("App Updates", msg, info.updateAvailable
-      ? [
-          { label: "Open Release Page", cls: "primary", onClick: () => void openUrl(info.releaseUrl) },
-          { label: "Close", onClick: () => modalDialog.close() },
-        ]
-      : [{ label: "Close", onClick: () => modalDialog.close() }]);
+    const currentYt = toolStatus?.ytDlp.available ? toolStatus.ytDlp.version : "Not installed";
+    const latestYt = info.ytdlpLatest || "Unknown";
+    const ytNeedsUpdate = !toolStatus?.ytDlp.available
+      || (info.ytdlpLatest != null && currentYt !== info.ytdlpLatest);
+
+    const wrap = document.createElement("div");
+    wrap.className = "modal-body";
+    const appLine = document.createElement("div");
+    appLine.textContent = info.updateAvailable
+      ? `Fetcher App: Update available v${info.latestVersion} (current: v${info.currentVersion})`
+      : `Fetcher App: Up to date (v${info.currentVersion})`;
+    const ytLine = document.createElement("div");
+    ytLine.textContent = ytNeedsUpdate
+      ? `yt-dlp: Update available (${currentYt} → ${latestYt})`
+      : `yt-dlp: Up to date (${currentYt})`;
+    const ffLine = document.createElement("div");
+    ffLine.textContent = toolStatus?.ffmpeg.available
+      ? `FFmpeg: Ready (${toolStatus.ffmpeg.version.slice(0, 32)})`
+      : "FFmpeg: Not installed";
+    wrap.append(appLine, ytLine, ffLine);
+
+    const actions: Array<{ label: string; cls?: string; onClick: () => void }> = [];
+    if (info.updateAvailable && info.exeDownloadUrl) {
+      const exeUrl = info.exeDownloadUrl;
+      actions.push({
+        label: `Update Fetcher to v${info.latestVersion}`,
+        cls: "primary",
+        onClick: async () => {
+          modalDialog.close();
+          bootstrapBanner.classList.remove("hidden");
+          bootstrapStage.textContent = `Downloading Fetcher v${info.latestVersion}...`;
+          bootstrapPct.textContent = "50%";
+          bootstrapFill.style.width = "50%";
+          try {
+            await invoke("apply_app_update", { exeUrl });
+          } catch (err) {
+            bootstrapBanner.classList.add("hidden");
+            appendLog(`App self-update error: ${err}`);
+          }
+        },
+      });
+    } else if (info.updateAvailable) {
+      actions.push({
+        label: "Open Release Page",
+        cls: "primary",
+        onClick: () => void openUrl(info.releaseUrl),
+      });
+    }
+
+    actions.push({
+      label: ytNeedsUpdate ? "Update yt-dlp" : "Re-check / Update yt-dlp",
+      cls: info.updateAvailable ? "secondary" : "primary",
+      onClick: async () => {
+        modalDialog.close();
+        bootstrapBanner.classList.remove("hidden");
+        try {
+          const updated = await invoke<ToolBundleStatus>("update_tools", {
+            customYtDlp: customYtDlp || null,
+            customFfmpeg: customFfmpeg || null,
+            updateFfmpeg: false,
+          });
+          applyToolStatus(updated);
+          appendLog(`yt-dlp updated: ${updated.ytDlp.version}`);
+        } catch (err) {
+          appendLog(`yt-dlp update error: ${err}`);
+        } finally {
+          setTimeout(() => bootstrapBanner.classList.add("hidden"), 1500);
+        }
+      },
+    });
+
+    actions.push({
+      label: "Update FFmpeg",
+      onClick: async () => {
+        modalDialog.close();
+        bootstrapBanner.classList.remove("hidden");
+        try {
+          const updated = await invoke<ToolBundleStatus>("update_tools", {
+            customYtDlp: customYtDlp || null,
+            customFfmpeg: customFfmpeg || null,
+            updateFfmpeg: true,
+          });
+          applyToolStatus(updated);
+          appendLog("FFmpeg updated.");
+        } catch (err) {
+          appendLog(`FFmpeg update error: ${err}`);
+        } finally {
+          setTimeout(() => bootstrapBanner.classList.add("hidden"), 1500);
+        }
+      },
+    });
+
+    actions.push({ label: "Close", onClick: () => modalDialog.close() });
+    showModal("Check for Updates", wrap, actions);
   } catch (err) {
     appendLog(`Update check error: ${err}`);
   } finally {

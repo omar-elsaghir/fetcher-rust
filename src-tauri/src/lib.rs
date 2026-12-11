@@ -36,6 +36,22 @@ async fn bootstrap_missing_tools(
 }
 
 #[tauri::command]
+async fn update_tools(
+    app: AppHandle,
+    custom_ytdlp: Option<String>,
+    custom_ffmpeg: Option<String>,
+    update_ffmpeg: bool,
+) -> Result<tools::ToolBundleStatus, String> {
+    tools::update_tools(
+        &app,
+        custom_ytdlp.as_deref(),
+        custom_ffmpeg.as_deref(),
+        update_ffmpeg,
+    )
+    .await
+}
+
+#[tauri::command]
 async fn inspect_media(
     yt_dlp_exe: String,
     ffmpeg_path: String,
@@ -128,6 +144,13 @@ async fn check_updates(repo: Option<String>) -> Result<updater::UpdateInfo, Stri
     updater::check_for_updates(repo.as_deref()).await
 }
 
+#[tauri::command]
+async fn apply_app_update(app: AppHandle, exe_url: String) -> Result<(), String> {
+    updater::download_and_apply_app_update(&exe_url).await?;
+    app.exit(0);
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -141,12 +164,14 @@ pub fn run() {
             get_default_output_dir,
             detect_tools,
             bootstrap_missing_tools,
+            update_tools,
             inspect_media,
             get_direct_links,
             get_discord_link,
             start_download,
             cancel_download,
-            check_updates
+            check_updates,
+            apply_app_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
