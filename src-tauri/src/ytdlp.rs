@@ -19,13 +19,21 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[serde(rename_all = "snake_case")]
 pub enum FormatOption {
     BestMp4,
+    #[serde(rename = "mp4_2160p")]
     Mp42160p,
+    #[serde(rename = "mp4_1440p")]
     Mp41440p,
+    #[serde(rename = "mp4_1080p")]
     Mp41080p,
+    #[serde(rename = "mp4_720p")]
     Mp4720p,
+    #[serde(rename = "mp4_480p")]
     Mp4480p,
+    #[serde(rename = "mp4_360p")]
     Mp4360p,
+    #[serde(rename = "mp4_240p")]
     Mp4240p,
+    #[serde(rename = "mp4_144p")]
     Mp4144p,
     BestMkv,
     SingleStreamMp4,
@@ -1059,5 +1067,30 @@ mod tests {
         assert_eq!(sizes.get("mp4_1080p"), Some(&34_000_000));
         assert_eq!(sizes.get("mp4_720p"), Some(&18_000_000));
         assert_eq!(sizes.get("audio_m4a"), Some(&2_000_000));
+    }
+
+    #[test]
+    fn test_format_option_serde_keys() {
+        for key in [
+            "best_mp4",
+            "mp4_2160p",
+            "mp4_1440p",
+            "mp4_1080p",
+            "mp4_720p",
+            "mp4_480p",
+            "mp4_360p",
+            "mp4_240p",
+            "mp4_144p",
+            "best_mkv",
+            "single_stream_mp4",
+            "audio_mp3",
+            "audio_m4a",
+            "audio_flac",
+            "audio_wav",
+        ] {
+            let parsed: FormatOption =
+                serde_json::from_str(&format!("\"{key}\"")).expect("valid format key");
+            assert_eq!(parsed.key_str(), key);
+        }
     }
 }
