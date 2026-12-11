@@ -388,10 +388,13 @@ html[data-theme="light"] .modal-dialog .btn.ghost {
 .range-slider {
   position: relative;
   flex: 1;
+  min-width: 160px;
+  margin: 0 8px;
   height: 22px;
   display: flex;
   align-items: center;
   user-select: none;
+  touch-action: none;
 }
 
 .range-slider.disabled {
@@ -426,9 +429,13 @@ html[data-theme="light"] .modal-dialog .btn.ghost {
 }
 
 .clip-summary {
+  flex: 0 0 215px;
+  text-align: right;
   font-size: 11.5px;
   color: var(--text-muted);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .checks-area {

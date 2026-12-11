@@ -210,8 +210,8 @@ function syncSliderVisuals() {
   }
   clipSlider.classList.remove("disabled");
   resetClipBtn.disabled = isDownloading;
-  const p1 = (sliderStart / currentDuration) * 100;
-  const p2 = (sliderEnd / currentDuration) * 100;
+  const p1 = Math.max(0, Math.min(100, (sliderStart / currentDuration) * 100));
+  const p2 = Math.max(0, Math.min(100, (sliderEnd / currentDuration) * 100));
   rangeFill.style.left = `${p1}%`;
   rangeFill.style.width = `${Math.max(0, p2 - p1)}%`;
   thumbStart.style.left = `${p1}%`;
@@ -281,10 +281,10 @@ async function runInspect(urlOverride?: string) {
       cookiesBrowser: cookiesSelect.value,
       url,
     });
-    currentDuration = info.durationSeconds;
+    currentDuration = info.durationSeconds > 1 ? Math.round(info.durationSeconds) : info.durationSeconds;
     currentSizes = info.estimatedSizes || {};
     sliderStart = 0;
-    sliderEnd = currentDuration > 1 ? Math.round(currentDuration) : 0;
+    sliderEnd = currentDuration > 1 ? currentDuration : 0;
     syncingClip = true;
     clipStartInput.value = "";
     clipEndInput.value = "";
@@ -411,10 +411,27 @@ function wireSlider() {
     syncSliderVisuals();
   };
 
-  thumbStart.addEventListener("pointerdown", () => { activeHandle = "start"; });
-  thumbEnd.addEventListener("pointerdown", () => { activeHandle = "end"; });
+  thumbStart.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    activeHandle = "start";
+  });
+  thumbEnd.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    activeHandle = "end";
+  });
+  clipSlider.addEventListener("pointerdown", (e) => {
+    if (currentDuration <= 1) return;
+    const rect = clipSlider.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    const sec = Math.round(ratio * currentDuration);
+    activeHandle = Math.abs(sec - sliderStart) <= Math.abs(sec - sliderEnd) ? "start" : "end";
+    updateFromClientX(e.clientX);
+  });
   window.addEventListener("pointermove", (e) => updateFromClientX(e.clientX));
   window.addEventListener("pointerup", () => { activeHandle = null; });
+  window.addEventListener("pointercancel", () => { activeHandle = null; });
 }
 
 async function init() {
