@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Fetcher — Media Downloader</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <header class="top-header">
+        <div class="brand-group">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 4v11" />
+              <path d="m7 11 5 5 5-5" />
+              <path d="M5 20h14" />
+            </svg>
+          </div>
+          <div>
+            <h1 class="app-title">Fetcher</h1>
+            <p class="app-subtitle">YouTube, Instagram, Reddit, TikTok &amp; photos</p>
+          </div>
+        </div>
+
+        <div class="header-actions">
+          <span id="ytdlp-badge" class="status-pill warn" title="yt-dlp status">yt-dlp: checking</span>
+          <span id="ffmpeg-badge" class="status-pill warn" title="ffmpeg status">ffmpeg: checking</span>
+          <button id="theme-btn" type="button" class="btn ghost" aria-label="Toggle color theme">Light Mode</button>
+          <button id="updates-btn" type="button" class="btn ghost">Check Updates</button>
+          <button id="settings-btn" type="button" class="btn secondary">Settings</button>
+        </div>
+      </header>
+
+      <div id="bootstrap-banner" class="bootstrap-banner hidden" role="status" aria-live="polite">
+        <div class="bootstrap-info">
+          <strong id="bootstrap-stage">Setting up yt-dlp &amp; FFmpeg...</strong>
+          <span id="bootstrap-pct" class="tabular">0%</span>
+        </div>
+        <div class="progress-track thin">
+          <div id="bootstrap-fill" class="progress-fill" style="width: 0%"></div>
+        </div>
+      </div>
+
+      <main class="main-grid">
+        <section class="surface" aria-label="Media source">
+          <div class="url-row">
+            <label for="url-input" class="field-label">Media URL</label>
+            <input
+              id="url-input"
+              type="url"
+              class="text-input mono"
+              placeholder="Paste a YouTube, Instagram, Reddit, TikTok, or image URL..."
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <span id="platform-badge" class="platform-tag">All yt-dlp sites</span>
+            <div class="btn-group">
+              <button id="paste-btn" type="button" class="btn secondary">Paste</button>
+              <button id="inspect-btn" type="button" class="btn secondary">Inspect</button>
+              <button id="links-btn" type="button" class="btn secondary">Get Links</button>
+              <button id="discord-btn" type="button" class="btn secondary" title="Copy a direct MP4 or image URL for Discord">Discord Link</button>
+            </div>
+          </div>
+
+          <div class="preview-strip">
+            <div id="thumb-box" class="thumb-box">
+              <img id="thumb-img" alt="Media thumbnail preview" class="hidden" />
+              <span id="thumb-placeholder">No Preview</span>
+            </div>
+            <div class="preview-meta">
+              <div id="media-title" class="media-title">Ready to inspect or download</div>
+              <div id="media-meta" class="media-sub tabular">Paste any supported video or photo link to preview quality and file sizes.</div>
+            </div>
+          </div>
+        </section>
+
+        <section class="surface options-grid" aria-label="Download options">
+          <div class="form-row">
+            <label for="output-dir" class="field-label">Save to</label>
+            <input id="output-dir" type="text" class="text-input" readonly />
+            <div class="btn-group">
+              <button id="browse-dir-btn" type="button" class="btn secondary">Browse</button>
+              <button id="open-dir-btn" type="button" class="btn secondary">Open Folder</button>
+            </div>
+          </div>
+
+          <div class="form-row">
+            <label for="format-select" class="field-label">Format</label>
+            <select id="format-select" class="select-input"></select>
+            <div class="clip-inputs">
+              <label for="clip-start" class="muted-label">Clip</label>
+              <input id="clip-start" type="text" class="text-input short tabular" placeholder="00:00" aria-label="Clip start time" />
+              <span class="muted-label" aria-hidden="true">–</span>
+              <input id="clip-end" type="text" class="text-input short tabular" placeholder="End" aria-label="Clip end time" />
+              <button id="reset-clip-btn" type="button" class="btn ghost small" disabled>Reset</button>
+            </div>
+          </div>
+
+          <div class="form-row">
+            <span class="field-label">Clip Range</span>
+            <div class="slider-wrap">
+              <div id="clip-slider" class="range-slider disabled" role="group" aria-label="Clip time range slider">
+                <div class="range-track"></div>
+                <div id="range-fill" class="range-fill" style="left: 0%; width: 100%"></div>
+                <button id="thumb-start" type="button" class="range-thumb" aria-label="Clip start handle" style="left: 0%"></button>
+                <button id="thumb-end" type="button" class="range-thumb" aria-label="Clip end handle" style="left: 100%"></button>
+              </div>
+              <span id="clip-range-label" class="clip-summary tabular">Inspect a video to enable slider</span>
+            </div>
+          </div>
+
+          <div class="checks-area">
+            <div class="checks-row">
+              <label class="check-item"><input id="chk-meta" type="checkbox" checked /> Embed metadata &amp; thumbnail</label>
+              <label class="check-item"><input id="chk-subs" type="checkbox" /> Embed subtitles</label>
+              <select id="sub-lang" class="select-input compact" aria-label="Subtitle language">
+                <option value="en">en</option>
+                <option value="ar">ar</option>
+                <option value="es">es</option>
+                <option value="fr">fr</option>
+                <option value="de">de</option>
+                <option value="all">all</option>
+              </select>
+              <label class="check-item"><input id="chk-playlist" type="checkbox" /> Full playlist</label>
+            </div>
+            <div class="checks-row">
+              <label class="check-item"><input id="chk-speed" type="checkbox" checked /> Speed boost (HLS -N 8 / aria2c)</label>
+              <label class="check-item"><input id="chk-ipv4" type="checkbox" /> Force IPv4</label>
+              <label for="cookies-select" class="muted-label">Cookies</label>
+              <select id="cookies-select" class="select-input compact">
+                <option value="none">none</option>
+                <option value="chrome">chrome</option>
+                <option value="edge">edge</option>
+                <option value="firefox">firefox</option>
+                <option value="brave">brave</option>
+              </select>
+              <label for="bitrate-select" class="muted-label">MP3</label>
+              <select id="bitrate-select" class="select-input compact">
+                <option value="320K">320K</option>
+                <option value="192K">192K</option>
+                <option value="128K">128K</option>
+              </select>
+            </div>
+          </div>
+        </section>
+
+        <section class="surface log-surface" aria-label="Console output">
+          <div class="log-header">
+            <span class="field-label">Activity Log</span>
+            <div class="btn-group">
+              <button id="open-last-btn" type="button" class="btn ghost small" disabled>Open Last File</button>
+              <button id="recent-btn" type="button" class="btn ghost small">Recent</button>
+              <button id="copy-log-btn" type="button" class="btn ghost small">Copy Log</button>
+              <button id="clear-log-btn" type="button" class="btn ghost small">Clear</button>
+            </div>
+          </div>
+          <pre id="log-output" class="console-area" aria-live="polite"></pre>
+        </section>
+      </main>
+
+      <footer class="bottom-bar">
+        <div class="progress-col">
+          <div class="progress-track">
+            <div id="progress-fill" class="progress-fill" style="width: 0%"></div>
+          </div>
+          <div class="progress-labels">
+            <span id="stage-label" class="stage-text">Ready</span>
+            <span id="detail-label" class="detail-text tabular"></span>
+          </div>
+        </div>
+        <div class="btn-group">
+          <button id="enqueue-btn" type="button" class="btn secondary">Add to Queue</button>
+          <button id="queue-btn" type="button" class="btn secondary">Queue (0)</button>
+          <button id="download-btn" type="button" class="btn primary">Download</button>
+          <button id="cancel-btn" type="button" class="btn danger" disabled>Cancel</button>
+        </div>
+      </footer>
+    </div>
+
+    <dialog id="modal-dialog" class="modal-dialog">
+      <div class="modal-head">
+        <h2 id="modal-title" class="modal-title">Dialog</h2>
+        <button id="modal-close" type="button" class="btn ghost small" aria-label="Close dialog">Close</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+      <div id="modal-foot" class="modal-foot"></div>
+    </dialog>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

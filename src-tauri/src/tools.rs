@@ -1,0 +1,303 @@
+use futures_util::StreamExt;
+use serde::Serialize;
+use std::fs;
+use std::io::{Cursor, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use tauri::{AppHandle, Emitter};
+use zip::ZipArchive;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolStatus {
+    pub available: bool,
+    pub path: String,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolBundleStatus {
+    pub yt_dlp: ToolStatus,
+    pub ffmpeg: ToolStatus,
+    pub ffprobe: ToolStatus,
+    pub aria2c: ToolStatus,
+    pub js_runtimes: Vec<String>,
+    pub tools_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BootstrapProgress {
+    pub stage: String,
+    pub percent: u8,
+}
+
+pub fn tools_storage_dir() -> PathBuf {
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        return PathBuf::from(local_app).join("fetcher-rust").join("tools");
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            return parent.join("tools");
+        }
+    }
+    PathBuf::from("tools")
+}
+
+fn candidate_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    dirs.push(PathBuf::from("tools"));
+    dirs.push(tools_storage_dir());
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            dirs.push(parent.join("tools"));
+            if let Some(gp) = parent.parent() {
+                dirs.push(gp.join("tools"));
+            }
+        }
+    }
+    if cfg!(windows) {
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            dirs.push(PathBuf::from(local_app).join("Microsoft\\WinGet\\Links"));
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            dirs.push(PathBuf::from(profile).join("scoop\\shims"));
+        }
+        if let Ok(prog_data) = std::env::var("ProgramData") {
+            dirs.push(PathBuf::from(prog_data).join("chocolatey\\bin"));
+        }
+    }
+    dirs
+}
+
+pub fn query_version_line(cmd: &str, flag: &str) -> Option<String> {
+    let mut command = Command::new(cmd);
+    command.arg(flag).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+
+    let out = command.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let first = text.lines().next().unwrap_or("").trim().to_string();
+    Some(first)
+}
+
+fn find_tool(custom: Option<&str>, names: &[&str], version_flag: &str) -> ToolStatus {
+    if let Some(c) = custom.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(ver) = query_version_line(c, version_flag) {
+            return ToolStatus {
+                available: true,
+                path: c.to_string(),
+                version: ver,
+            };
+        }
+    }
+
+    for dir in candidate_dirs() {
+        for base in names {
+            let candidate = if cfg!(windows) {
+                dir.join(format!("{base}.exe"))
+            } else {
+                dir.join(base)
+            };
+            if candidate.is_file() {
+                let path_str = candidate.to_string_lossy().to_string();
+                if let Some(ver) = query_version_line(&path_str, version_flag) {
+                    return ToolStatus {
+                        available: true,
+                        path: path_str,
+                        version: ver,
+                    };
+                }
+            }
+        }
+    }
+
+    for base in names {
+        if let Some(ver) = query_version_line(base, version_flag) {
+            return ToolStatus {
+                available: true,
+                path: (*base).to_string(),
+                version: ver,
+            };
+        }
+    }
+
+    ToolStatus {
+        available: false,
+        path: String::new(),
+        version: String::new(),
+    }
+}
+
+pub fn detect_js_runtimes() -> Vec<String> {
+    let mut found = Vec::new();
+    for rt in ["deno", "node", "bun"] {
+        if query_version_line(rt, "--version").is_some() {
+            found.push(rt.to_string());
+        }
+    }
+    found
+}
+
+pub fn detect_tools(custom_ytdlp: Option<&str>, custom_ffmpeg: Option<&str>) -> ToolBundleStatus {
+    let yt_dlp = find_tool(custom_ytdlp, &["yt-dlp", "youtube-dl"], "--version");
+    let ffmpeg = find_tool(custom_ffmpeg, &["ffmpeg"], "-version");
+    let ffprobe = find_tool(None, &["ffprobe"], "-version");
+    let aria2c = find_tool(None, &["aria2c"], "--version");
+
+    ToolBundleStatus {
+        yt_dlp,
+        ffmpeg,
+        ffprobe,
+        aria2c,
+        js_runtimes: detect_js_runtimes(),
+        tools_dir: tools_storage_dir().to_string_lossy().to_string(),
+    }
+}
+
+pub async fn bootstrap_missing_tools(
+    app: &AppHandle,
+    custom_ytdlp: Option<&str>,
+    custom_ffmpeg: Option<&str>,
+) -> Result<ToolBundleStatus, String> {
+    let mut status = detect_tools(custom_ytdlp, custom_ffmpeg);
+    if status.yt_dlp.available && status.ffmpeg.available {
+        return Ok(status);
+    }
+
+    let dir = tools_storage_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("Could not create tools dir: {e}"))?;
+
+    let client = reqwest::Client::builder()
+        .user_agent("Fetcher/1.0")
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    if !status.yt_dlp.available {
+        emit_bootstrap(app, "Downloading yt-dlp.exe...", 10);
+        let file_name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
+        let url = format!("https://github.com/yt-dlp/yt-dlp/releases/latest/download/{file_name}");
+        download_file(&client, &url, &dir.join(file_name), |pct| {
+            emit_bootstrap(app, "Downloading yt-dlp.exe...", 10 + (pct / 3));
+        })
+        .await?;
+    }
+
+    if !status.ffmpeg.available && cfg!(windows) {
+        emit_bootstrap(app, "Downloading FFmpeg essentials (~90 MB)...", 45);
+        let url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+        let zip_bytes = download_bytes(&client, url, |pct| {
+            emit_bootstrap(app, "Downloading FFmpeg essentials...", 45 + (pct / 2));
+        })
+        .await?;
+        emit_bootstrap(app, "Extracting ffmpeg.exe & ffprobe.exe...", 96);
+        extract_ffmpeg_from_zip(&zip_bytes, &dir)?;
+    }
+
+    emit_bootstrap(app, "Tools ready", 100);
+    status = detect_tools(custom_ytdlp, custom_ffmpeg);
+    Ok(status)
+}
+
+fn emit_bootstrap(app: &AppHandle, stage: &str, percent: u8) {
+    let _ = app.emit(
+        "tool-bootstrap",
+        BootstrapProgress {
+            stage: stage.to_string(),
+            percent,
+        },
+    );
+}
+
+async fn download_file<F: Fn(u8)>(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    on_pct: F,
+) -> Result<(), String> {
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("Download failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {} downloading {url}", resp.status()));
+    }
+    let total = resp.content_length().unwrap_or(0);
+    let tmp = dest.with_extension("tmp");
+    let mut out = fs::File::create(&tmp).map_err(|e| format!("File create error: {e}"))?;
+    let mut stream = resp.bytes_stream();
+    let mut downloaded = 0_u64;
+
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.map_err(|e| format!("Stream read error: {e}"))?;
+        std::io::Write::write_all(&mut out, &bytes).map_err(|e| format!("Write error: {e}"))?;
+        downloaded += bytes.len() as u64;
+        if total > 0 {
+            let pct = ((downloaded * 100) / total).min(100) as u8;
+            on_pct(pct);
+        }
+    }
+    drop(out);
+    fs::rename(&tmp, dest).map_err(|e| format!("Could not finalize tool binary: {e}"))?;
+    Ok(())
+}
+
+async fn download_bytes<F: Fn(u8)>(
+    client: &reqwest::Client,
+    url: &str,
+    on_pct: F,
+) -> Result<Vec<u8>, String> {
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("Download failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {} downloading {url}", resp.status()));
+    }
+    let total = resp.content_length().unwrap_or(0);
+    let mut buf = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.map_err(|e| format!("Stream error: {e}"))?;
+        buf.extend_from_slice(&bytes);
+        if total > 0 {
+            let pct = ((buf.len() as u64 * 100) / total).min(100) as u8;
+            on_pct(pct);
+        }
+    }
+    Ok(buf)
+}
+
+fn extract_ffmpeg_from_zip(zip_bytes: &[u8], dest_dir: &Path) -> Result<(), String> {
+    let reader = Cursor::new(zip_bytes);
+    let mut archive = ZipArchive::new(reader).map_err(|e| format!("Invalid FFmpeg ZIP: {e}"))?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| format!("ZIP entry error: {e}"))?;
+        let name = entry.name().to_string();
+        if name.ends_with("/ffmpeg.exe") || name.ends_with("/ffprobe.exe") {
+            let file_name = Path::new(&name)
+                .file_name()
+                .ok_or_else(|| "Invalid ZIP filename".to_string())?;
+            let out_path = dest_dir.join(file_name);
+            let mut data = Vec::new();
+            entry
+                .read_to_end(&mut data)
+                .map_err(|e| format!("ZIP extract error: {e}"))?;
+            fs::write(&out_path, &data).map_err(|e| format!("Write error: {e}"))?;
+        }
+    }
+    Ok(())
+}

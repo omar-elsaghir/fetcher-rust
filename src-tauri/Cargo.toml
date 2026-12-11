@@ -1,0 +1,25 @@
+[package]
+name = "fetcher-rust"
+version = "1.0.0"
+description = "Fast GPU-lightweight media downloader powered by Rust, Tauri, yt-dlp, and FFmpeg"
+authors = ["Omar Ramadan"]
+edition = "2021"
+
+[lib]
+name = "fetcher_rust_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+regex = "1"
+futures-util = "0.3"
