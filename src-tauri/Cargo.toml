@@ -1,6 +1,6 @@
 [package]
 name = "fetcher-rust"
-version = "1.0.5"
+version = "1.0.6"
 description = "Fast GPU-lightweight media downloader powered by Rust, Tauri, yt-dlp, and FFmpeg"
 authors = ["Omar Ramadan"]
 license = "MIT"
@@ -25,6 +25,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "str
 zip = { version = "2", default-features = false, features = ["deflate"] }
 regex = "1"
 futures-util = "0.3"
+sha2 = "0.10"
 
 [profile.release]
 lto = "thin"

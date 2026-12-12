@@ -1,4 +1,5 @@
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::fs;
 #[cfg(windows)]
 use std::process::Command;
@@ -42,8 +43,31 @@ fn is_allowed_update_url(url: &str) -> bool {
         let prefix = format!("/{DEFAULT_REPO}/releases/download/");
         return parsed.path().starts_with(&prefix);
     }
-    host.eq_ignore_ascii_case("objects.githubusercontent.com")
-        || host.eq_ignore_ascii_case("release-assets.githubusercontent.com")
+    false
+}
+
+fn sha256sums_url_for(exe_url: &str) -> Result<String, String> {
+    let (base, _) = exe_url
+        .rsplit_once('/')
+        .ok_or_else(|| "Invalid release asset URL.".to_string())?;
+    Ok(format!("{base}/SHA256SUMS.txt"))
+}
+
+fn parse_expected_sha256(sums_text: &str, filename: &str) -> Option<String> {
+    for line in sums_text.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(hash), Some(name)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let clean_name = name.trim_start_matches('*');
+        if clean_name.eq_ignore_ascii_case(filename)
+            && hash.len() == 64
+            && hash.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -188,12 +212,45 @@ pub async fn download_and_apply_app_update(exe_url: &str) -> Result<(), String> 
     let current_exe =
         std::env::current_exe().map_err(|e| format!("Cannot locate current exe: {e}"))?;
     let staged_exe = current_exe.with_extension("exe.new");
+    let backup_exe = current_exe.with_extension("exe.old");
+    let log_file = current_exe.with_file_name("updater.log");
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(120))
         .user_agent(format!("Fetcher/{APP_VERSION}"))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            let ok = attempt.url().host_str().is_some_and(|h| {
+                h.eq_ignore_ascii_case("github.com")
+                    || h.eq_ignore_ascii_case("objects.githubusercontent.com")
+                    || h.eq_ignore_ascii_case("release-assets.githubusercontent.com")
+            });
+            if ok && attempt.previous().len() < 5 {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    let sums_url = sha256sums_url_for(exe_url)?;
+    let sums_resp = client
+        .get(&sums_url)
+        .send()
+        .await
+        .map_err(|e| format!("SHA256SUMS.txt fetch failed: {}", crate::tools::err_chain(&e)))?;
+    if !sums_resp.status().is_success() {
+        return Err(format!(
+            "SHA256SUMS.txt missing or unreadable (HTTP {}); aborting update.",
+            sums_resp.status()
+        ));
+    }
+    let sums_text = sums_resp
+        .text()
+        .await
+        .map_err(|e| format!("Failed reading SHA256SUMS.txt: {e}"))?;
+    let expected_hash = parse_expected_sha256(&sums_text, "fetcher-rust.exe")
+        .ok_or_else(|| "SHA256SUMS.txt does not contain a hash for fetcher-rust.exe.".to_string())?;
 
     let resp = client
         .get(exe_url)
@@ -210,14 +267,22 @@ pub async fn download_and_apply_app_update(exe_url: &str) -> Result<(), String> 
     if !bytes.starts_with(b"MZ") {
         return Err("Downloaded update is not a valid Windows executable (missing MZ header).".to_string());
     }
+    let actual_hash = format!("{:x}", Sha256::digest(&bytes));
+    if actual_hash != expected_hash {
+        return Err(format!(
+            "Update SHA-256 mismatch (expected {expected_hash}, got {actual_hash})."
+        ));
+    }
     fs::write(&staged_exe, &bytes).map_err(|e| format!("Could not write staged update: {e}"))?;
 
     #[cfg(windows)]
     {
         let staged = staged_exe.to_string_lossy();
         let current = current_exe.to_string_lossy();
+        let backup = backup_exe.to_string_lossy();
+        let log = log_file.to_string_lossy();
         let cmd_str = format!(
-            "for /L %i in (1,1,15) do (ping -n 2 127.0.0.1 >nul & move /y \"{staged}\" \"{current}\" >nul 2>&1 && (start \"\" \"{current}\" & exit /b 0))"
+            "for /L %i in (1,1,15) do (ping -n 2 127.0.0.1 >nul & move /y \"{current}\" \"{backup}\" >nul 2>&1 && (move /y \"{staged}\" \"{current}\" >nul 2>&1 && (start \"\" \"{current}\" & exit /b 0) || move /y \"{backup}\" \"{current}\" >nul 2>&1)) & echo Update swap failed after 15 attempts>> \"{log}\""
         );
         Command::new("cmd")
             .args(["/c", &cmd_str])
@@ -249,11 +314,18 @@ mod tests {
         assert!(is_allowed_update_url(
             "https://github.com/omar-elsaghir/fetcher-rust/releases/download/v1.0.2/fetcher-rust.exe"
         ));
-        assert!(is_allowed_update_url(
+        assert!(!is_allowed_update_url(
             "https://objects.githubusercontent.com/some/asset"
         ));
         assert!(!is_allowed_update_url("http://github.com/a/b"));
         assert!(!is_allowed_update_url("https://github.com/other/repo/releases/download/v1.0.0/fetcher-rust.exe"));
         assert!(!is_allowed_update_url("https://evil.example.com/fetcher-rust.exe"));
+        assert_eq!(
+            parse_expected_sha256(
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  fetcher-rust.exe\n",
+                "fetcher-rust.exe"
+            ),
+            Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string())
+        );
     }
 }

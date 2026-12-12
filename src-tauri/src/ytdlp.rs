@@ -114,6 +114,20 @@ impl FormatOption {
         }
     }
 
+    pub fn sort_arg(&self) -> Option<String> {
+        if self.is_audio_only() || *self == Self::SingleStreamMp4 {
+            return None;
+        }
+        if *self == Self::BestMkv {
+            return Some("res".to_string());
+        }
+        if self.max_height() > 0 {
+            Some(format!("res:{},vcodec:h264,acodec:aac", self.max_height()))
+        } else {
+            Some("res,vcodec:h264,acodec:aac".to_string())
+        }
+    }
+
     pub fn format_selector(&self, prefer_m3u8: bool) -> Option<String> {
         if *self == Self::SingleStreamMp4 {
             return Some("b[ext=mp4]/b".to_string());
@@ -125,16 +139,11 @@ impl FormatOption {
                 Some("ba/b".to_string())
             };
         }
-        let h = if self.max_height() > 0 {
-            format!("[height<={}]", self.max_height())
-        } else {
-            String::new()
-        };
-        let standard = format!("bv*{h}+ba/b{h}");
+        let standard = "bv*+ba/b".to_string();
         if !prefer_m3u8 {
             Some(standard)
         } else {
-            Some(format!("(bv*{h}[protocol^=m3u8]+ba[protocol^=m3u8])/{standard}"))
+            Some(format!("(bv*[protocol^=m3u8]+ba[protocol^=m3u8])/{standard}"))
         }
     }
 }
@@ -505,9 +514,10 @@ pub fn build_download_args(
     let use_aria2c = options.speed_boost
         && !has_clip
         && !options.aria2c_path.trim().is_empty();
-    let prefer_m3u8 =
-        options.speed_boost && !use_aria2c && options.format != FormatOption::SingleStreamMp4;
-    let use_throttled_rate = options.speed_boost && !prefer_m3u8 && !use_aria2c;
+    // Prefer standard HTTPS/DASH streams over HLS/m3u8, since YouTube HLS manifests
+    // frequently return HTTP 404 on fragments when forced via protocol^=m3u8.
+    let prefer_m3u8 = false;
+    let use_throttled_rate = options.speed_boost && !use_aria2c;
 
     let mut args = vec!["--newline".to_string(), "--progress".to_string()];
     append_runtime_flags(
@@ -535,6 +545,10 @@ pub fn build_download_args(
             args.push("-f".to_string());
             args.push(s);
         }
+        if let Some(sort) = options.format.sort_arg() {
+            args.push("-S".to_string());
+            args.push(sort);
+        }
         args.push("-x".to_string());
         args.push("--audio-format".to_string());
         args.push(options.format.container().unwrap_or("mp3").to_string());
@@ -547,6 +561,10 @@ pub fn build_download_args(
         if let Some(s) = sel {
             args.push("-f".to_string());
             args.push(s);
+        }
+        if let Some(sort) = options.format.sort_arg() {
+            args.push("-S".to_string());
+            args.push(sort);
         }
         if let Some(container) = options.format.container() {
             args.push("--merge-output-format".to_string());
@@ -657,6 +675,9 @@ pub async fn download_media(
         options.format.key_str().hash(&mut hasher);
         options.clip_start.hash(&mut hasher);
         options.clip_end.hash(&mut hasher);
+        options.embed_subtitles.hash(&mut hasher);
+        options.audio_bitrate.hash(&mut hasher);
+        options.cookies_browser.hash(&mut hasher);
         std::env::temp_dir()
             .join("fetcher_work")
             .join(format!("{:016x}", hasher.finish()))
@@ -740,8 +761,10 @@ pub async fn download_media(
             let _ = child.kill().await;
             break;
         }
-        let is_dl_progress = line.starts_with("[download]") && line.contains('%');
-        if !is_dl_progress {
+        let noisy = (line.starts_with("[download]") && line.contains('%'))
+            || (line.contains("time=") && line.contains("bitrate="))
+            || line.starts_with("[#");
+        if !noisy {
             emit_log(&line);
         }
         if recent_lines.len() >= 30 {

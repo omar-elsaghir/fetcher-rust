@@ -65,7 +65,12 @@ fn build_client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("HTTP client error: {}", err_chain(&e)))
 }
 
-async fn retry_async<T, F, Fut>(what: &str, app: &AppHandle, mut op: F) -> Result<T, String>
+async fn retry_async<T, F, Fut>(
+    what: &str,
+    app: &AppHandle,
+    retry_pct: u8,
+    mut op: F,
+) -> Result<T, String>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T, String>>,
@@ -77,7 +82,11 @@ where
             Err(e) => {
                 last = e;
                 if attempt < 3 {
-                    emit_bootstrap(app, &format!("{what} failed, retrying ({attempt}/3)..."), 0);
+                    emit_bootstrap(
+                        app,
+                        &format!("{what} failed, retrying ({attempt}/3)..."),
+                        retry_pct,
+                    );
                     tokio::time::sleep(std::time::Duration::from_secs(2 * attempt)).await;
                 }
             }
@@ -89,11 +98,16 @@ where
 async fn download_ffmpeg_zip<F: Fn(u8) + Copy>(
     app: &AppHandle,
     client: &reqwest::Client,
+    retry_pct: u8,
     on_pct: F,
 ) -> Result<Vec<u8>, String> {
     let mut errors = Vec::new();
     for url in FFMPEG_MIRRORS {
-        match retry_async("FFmpeg download", app, || download_bytes(client, url, on_pct)).await {
+        match retry_async("FFmpeg download", app, retry_pct, || {
+            download_bytes(client, url, on_pct)
+        })
+        .await
+        {
             Ok(b) => return Ok(b),
             Err(e) => errors.push(format!("{url}: {e}")),
         }
@@ -249,7 +263,7 @@ pub async fn bootstrap_missing_tools(
         let file_name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
         let url = format!("https://github.com/yt-dlp/yt-dlp/releases/latest/download/{file_name}");
         let dest = dir.join(file_name);
-        if let Err(e) = retry_async("yt-dlp download", app, || {
+        if let Err(e) = retry_async("yt-dlp download", app, 10, || {
             download_file(&client, &url, &dest, |pct| {
                 emit_bootstrap(app, "Downloading yt-dlp.exe...", 10 + (pct / 3));
             })
@@ -262,7 +276,7 @@ pub async fn bootstrap_missing_tools(
 
     if !status.ffmpeg.available && cfg!(windows) {
         emit_bootstrap(app, "Downloading FFmpeg essentials (~90 MB)...", 45);
-        match download_ffmpeg_zip(app, &client, |pct| {
+        match download_ffmpeg_zip(app, &client, 45, |pct| {
             emit_bootstrap(app, "Downloading FFmpeg essentials...", 45 + (pct / 2));
         })
         .await
@@ -317,7 +331,7 @@ pub async fn update_tools(
         let file_name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
         let url = format!("https://github.com/yt-dlp/yt-dlp/releases/latest/download/{file_name}");
         let dest = dir.join(file_name);
-        retry_async("yt-dlp download", app, || {
+        retry_async("yt-dlp download", app, 20, || {
             download_file(&client, &url, &dest, |pct| {
                 emit_bootstrap(app, "Downloading latest yt-dlp.exe...", 20 + (pct / 3));
             })
@@ -327,7 +341,7 @@ pub async fn update_tools(
 
     if (update_ffmpeg || !status.ffmpeg.available) && cfg!(windows) {
         emit_bootstrap(app, "Downloading latest FFmpeg essentials...", 55);
-        let zip_bytes = download_ffmpeg_zip(app, &client, |pct| {
+        let zip_bytes = download_ffmpeg_zip(app, &client, 55, |pct| {
             emit_bootstrap(app, "Downloading latest FFmpeg...", 55 + (pct * 2 / 5));
         })
         .await?;

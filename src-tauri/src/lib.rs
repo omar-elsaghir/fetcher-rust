@@ -155,11 +155,45 @@ async fn apply_app_update(app: AppHandle, exe_url: String) -> Result<(), String>
     Ok(())
 }
 
+#[tauri::command]
+fn open_in_output(path: String, output_dir: String) -> Result<(), String> {
+    let p = std::fs::canonicalize(&path).map_err(|e| format!("Invalid path: {e}"))?;
+    let d = std::fs::canonicalize(&output_dir).map_err(|e| format!("Invalid output dir: {e}"))?;
+    if !p.starts_with(&d) {
+        return Err("Path is outside the download folder.".to_string());
+    }
+    tauri_plugin_opener::open_path(p, None::<&str>).map_err(|e| e.to_string())
+}
+
+fn clean_stale_work_dirs() {
+    let root = std::env::temp_dir().join("fetcher_work");
+    let Some(cutoff) =
+        std::time::SystemTime::now().checked_sub(std::time::Duration::from_secs(7 * 86400))
+    else {
+        return;
+    };
+    if let Ok(rd) = std::fs::read_dir(root) {
+        for entry in rd.flatten() {
+            if entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t < cutoff)
+            {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .setup(|_| {
+            clean_stale_work_dirs();
+            Ok(())
+        })
         .manage(AppState {
             cancel_flag: Arc::new(AtomicBool::new(false)),
             active_pid: Arc::new(AtomicU32::new(0)),
@@ -175,7 +209,8 @@ pub fn run() {
             start_download,
             cancel_download,
             check_updates,
-            apply_app_update
+            apply_app_update,
+            open_in_output
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

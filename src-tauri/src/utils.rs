@@ -177,6 +177,7 @@ mod tests {
         assert!(is_valid_http_url("http://youtu.be/dQw4w9WgXcQ"));
         assert!(!is_valid_http_url("ftp://example.com/a.mp4"));
         assert!(!is_valid_http_url("not a url"));
+        assert!(!is_valid_http_url("https://%%%"));
         assert!(!is_valid_http_url(""));
     }
 
@@ -205,6 +206,5 @@ mod tests {
         assert_eq!(sanitize_filename("hello... "), "hello");
         assert_eq!(sanitize_filename("a\x00b/c:d"), "ab_c_d");
         assert_eq!(sanitize_filename("..."), "media");
-        assert!(!is_valid_http_url("https://%%%"));
     }
 }

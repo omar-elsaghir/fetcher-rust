@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { openPath, openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "@tauri-apps/plugin-opener";
 
 interface ToolStatus {
   available: boolean;
@@ -638,8 +638,8 @@ browseDirBtn.onclick = async () => {
     localStorage.setItem("outputDir", chosen);
   }
 };
-openDirBtn.onclick = () => void openPath(outputDirInput.value);
-openLastBtn.onclick = () => { if (lastDownloadedFile) void openPath(lastDownloadedFile); };
+openDirBtn.onclick = () => void invoke("open_in_output", { path: outputDirInput.value, outputDir: outputDirInput.value });
+openLastBtn.onclick = () => { if (lastDownloadedFile) void invoke("open_in_output", { path: lastDownloadedFile, outputDir: outputDirInput.value }); };
 copyLogBtn.onclick = () => void copyToClipboard(logOutput.textContent || "", "Log copied to clipboard!");
 clearLogBtn.onclick = () => clearLog();
 
@@ -736,7 +736,7 @@ recentBtn.onclick = () => {
       btn.className = "btn secondary";
       btn.textContent = f.split(/[\\/]/).pop() || f;
       btn.title = f;
-      btn.onclick = () => { void openPath(f); modalDialog.close(); };
+      btn.onclick = () => { void invoke("open_in_output", { path: f, outputDir: outputDirInput.value }); modalDialog.close(); };
       list.appendChild(btn);
     }
   }

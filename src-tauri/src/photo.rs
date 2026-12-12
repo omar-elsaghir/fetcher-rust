@@ -230,19 +230,27 @@ where
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
     let mut last_saved: Option<PathBuf> = None;
+    let mut last_error: Option<String> = None;
 
     for (idx, target) in info.image_urls.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Err("Cancelled by user".to_string());
         }
         on_log(&format!("Downloading photo {}/{}: {target}", idx + 1, total_items));
-        let resp = client
-            .get(target)
-            .send()
-            .await
-            .map_err(|e| format!("Photo download failed: {e}"))?;
+        let resp = match client.get(target).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = format!("Photo download failed: {e}");
+                on_log(&format!("Skipping image {}/{}: {msg}", idx + 1, total_items));
+                last_error = Some(msg);
+                continue;
+            }
+        };
         if !resp.status().is_success() {
-            return Err(format!("Photo download failed with HTTP {}", resp.status()));
+            let msg = format!("Photo download failed with HTTP {}", resp.status());
+            on_log(&format!("Skipping image {}/{}: {msg}", idx + 1, total_items));
+            last_error = Some(msg);
+            continue;
         }
 
         let ct = resp
@@ -255,7 +263,10 @@ where
             && !ct.starts_with("image/")
             && !ct.contains("application/octet-stream")
         {
-            return Err(format!("Expected an image response, got content-type: {ct}"));
+            let msg = format!("Expected an image response, got content-type: {ct}");
+            on_log(&format!("Skipping image {}/{}: {msg}", idx + 1, total_items));
+            last_error = Some(msg);
+            continue;
         }
         let ext = ext_from_ct_or_url(&ct, target);
         let stem = if total_items > 1 {
@@ -302,6 +313,10 @@ where
 
         on_log(&format!("Saved photo: {}", out_file.display()));
         last_saved = Some(out_file);
+    }
+
+    if last_saved.is_none() {
+        return Err(last_error.unwrap_or_else(|| "No photos could be downloaded.".to_string()));
     }
 
     let name = last_saved
