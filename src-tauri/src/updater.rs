@@ -1,5 +1,6 @@
 use serde::Serialize;
 use std::fs;
+#[cfg(windows)]
 use std::process::Command;
 use std::time::Duration;
 
@@ -37,8 +38,11 @@ fn is_allowed_update_url(url: &str) -> bool {
     let Some(host) = parsed.host_str() else {
         return false;
     };
-    host.eq_ignore_ascii_case("github.com")
-        || host.eq_ignore_ascii_case("objects.githubusercontent.com")
+    if host.eq_ignore_ascii_case("github.com") {
+        let prefix = format!("/{DEFAULT_REPO}/releases/download/");
+        return parsed.path().starts_with(&prefix);
+    }
+    host.eq_ignore_ascii_case("objects.githubusercontent.com")
         || host.eq_ignore_ascii_case("release-assets.githubusercontent.com")
 }
 
@@ -203,6 +207,9 @@ pub async fn download_and_apply_app_update(exe_url: &str) -> Result<(), String> 
         .bytes()
         .await
         .map_err(|e| format!("Failed reading update binary: {e}"))?;
+    if !bytes.starts_with(b"MZ") {
+        return Err("Downloaded update is not a valid Windows executable (missing MZ header).".to_string());
+    }
     fs::write(&staged_exe, &bytes).map_err(|e| format!("Could not write staged update: {e}"))?;
 
     #[cfg(windows)]
@@ -246,6 +253,7 @@ mod tests {
             "https://objects.githubusercontent.com/some/asset"
         ));
         assert!(!is_allowed_update_url("http://github.com/a/b"));
+        assert!(!is_allowed_update_url("https://github.com/other/repo/releases/download/v1.0.0/fetcher-rust.exe"));
         assert!(!is_allowed_update_url("https://evil.example.com/fetcher-rust.exe"));
     }
 }

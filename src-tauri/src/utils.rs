@@ -197,4 +197,14 @@ mod tests {
         assert_eq!(format_bytes(-1), "Unknown");
         assert_eq!(format_bytes(1024), "1.00 KiB");
     }
+
+    #[test]
+    fn test_sanitize_filename() {
+        assert_eq!(sanitize_filename("CON"), "_CON");
+        assert_eq!(sanitize_filename("nul"), "_nul");
+        assert_eq!(sanitize_filename("hello... "), "hello");
+        assert_eq!(sanitize_filename("a\x00b/c:d"), "ab_c_d");
+        assert_eq!(sanitize_filename("..."), "media");
+        assert!(!is_valid_http_url("https://%%%"));
+    }
 }

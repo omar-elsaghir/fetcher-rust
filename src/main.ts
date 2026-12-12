@@ -520,6 +520,15 @@ async function init() {
       appendLog("Auto-download complete — tools ready.");
     } catch (err) {
       appendLog(`Tool auto-download warning: ${err}`);
+      try {
+        const refreshed = await invoke<ToolBundleStatus>("detect_tools", {
+          customYtDlp: customYtDlp || null,
+          customFfmpeg: customFfmpeg || null,
+        });
+        applyToolStatus(refreshed);
+      } catch {
+        // Keep previous status if re-detection fails
+      }
     } finally {
       setTimeout(() => bootstrapBanner.classList.add("hidden"), 1500);
     }
@@ -879,6 +888,15 @@ settingsBtn.onclick = () => {
         } catch (err) {
           appendLog(`Tool re-download failed: ${err}`);
           stageLabel.textContent = "Tool re-download failed";
+          try {
+            const refreshed = await invoke<ToolBundleStatus>("detect_tools", {
+              customYtDlp: customYtDlp || null,
+              customFfmpeg: customFfmpeg || null,
+            });
+            applyToolStatus(refreshed);
+          } catch {
+            // Keep previous status if re-detection fails
+          }
         } finally {
           setTimeout(() => bootstrapBanner.classList.add("hidden"), 1500);
         }

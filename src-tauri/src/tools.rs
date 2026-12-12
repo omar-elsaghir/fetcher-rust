@@ -413,6 +413,7 @@ async fn download_bytes<F: Fn(u8)>(
 fn extract_ffmpeg_from_zip(zip_bytes: &[u8], dest_dir: &Path) -> Result<(), String> {
     let reader = Cursor::new(zip_bytes);
     let mut archive = ZipArchive::new(reader).map_err(|e| format!("Invalid FFmpeg ZIP: {e}"))?;
+    let mut found_ffmpeg = false;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| format!("ZIP entry error: {e}"))?;
         let name = entry.name().to_string();
@@ -420,6 +421,9 @@ fn extract_ffmpeg_from_zip(zip_bytes: &[u8], dest_dir: &Path) -> Result<(), Stri
             let file_name = Path::new(&name)
                 .file_name()
                 .ok_or_else(|| "Invalid ZIP filename".to_string())?;
+            if file_name == "ffmpeg.exe" {
+                found_ffmpeg = true;
+            }
             let out_path = dest_dir.join(file_name);
             let mut data = Vec::new();
             entry
@@ -428,5 +432,30 @@ fn extract_ffmpeg_from_zip(zip_bytes: &[u8], dest_dir: &Path) -> Result<(), Stri
             fs::write(&out_path, &data).map_err(|e| format!("Write error: {e}"))?;
         }
     }
+    if !found_ffmpeg {
+        return Err("FFmpeg ZIP archive did not contain ffmpeg.exe".to_string());
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_ffmpeg_missing_exe_errors() {
+        let mut buf = Vec::new();
+        {
+            let mut zw = zip::ZipWriter::new(Cursor::new(&mut buf));
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("readme.txt", opts).unwrap();
+            std::io::Write::write_all(&mut zw, b"hello").unwrap();
+            zw.finish().unwrap();
+        }
+        let dir = std::env::temp_dir().join("fetcher_test_empty_zip");
+        let _ = fs::create_dir_all(&dir);
+        let res = extract_ffmpeg_from_zip(&buf, &dir);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(res.is_err());
+    }
 }

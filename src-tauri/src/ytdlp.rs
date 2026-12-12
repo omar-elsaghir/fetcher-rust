@@ -650,23 +650,21 @@ pub async fn download_media(
         });
     }
 
-    struct TempDirGuard(PathBuf);
-    impl Drop for TempDirGuard {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+    fn resume_temp_dir(options: &DownloadOptions) -> PathBuf {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        options.url.hash(&mut hasher);
+        options.format.key_str().hash(&mut hasher);
+        options.clip_start.hash(&mut hasher);
+        options.clip_end.hash(&mut hasher);
+        std::env::temp_dir()
+            .join("fetcher_work")
+            .join(format!("{:016x}", hasher.finish()))
     }
 
-    let temp_work_dir = std::env::temp_dir().join(format!(
-        "fetcher_work_{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    ));
+    let temp_work_dir = resume_temp_dir(&options);
     let args = build_download_args(yt_dlp_exe, &options, Some(&temp_work_dir))?;
     let _ = fs::create_dir_all(&temp_work_dir);
-    let _temp_guard = TempDirGuard(temp_work_dir.clone());
     emit_log(&format!("Running: {yt_dlp_exe} {}", args.join(" ")));
 
     let mut cmd = Command::new(yt_dlp_exe);
@@ -742,7 +740,10 @@ pub async fn download_media(
             let _ = child.kill().await;
             break;
         }
-        emit_log(&line);
+        let is_dl_progress = line.starts_with("[download]") && line.contains('%');
+        if !is_dl_progress {
+            emit_log(&line);
+        }
         if recent_lines.len() >= 30 {
             recent_lines.pop_front();
         }
@@ -762,10 +763,12 @@ pub async fn download_media(
         .await
         .map_err(|e| format!("Process wait failed: {e}"))?;
     active_pid.store(0, Ordering::Relaxed);
-    let _ = fs::remove_dir_all(&temp_work_dir);
 
     let exit_code = status.code().unwrap_or(-1);
     let was_cancelled = cancel_flag.load(Ordering::Relaxed);
+    if exit_code == 0 || was_cancelled {
+        let _ = fs::remove_dir_all(&temp_work_dir);
+    }
     if was_cancelled {
         return Ok(DownloadResult {
             exit_code: -1,
