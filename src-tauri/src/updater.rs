@@ -83,7 +83,7 @@ pub async fn check_for_updates(repo: Option<&str>) -> Result<UpdateInfo, String>
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
-        .map_err(|e| format!("GitHub check failed: {e}"))?;
+        .map_err(|e| format!("GitHub check failed: {}", crate::tools::err_chain(&e)))?;
 
     if !resp.status().is_success() {
         return Err(format!("GitHub returned HTTP {}", resp.status()));

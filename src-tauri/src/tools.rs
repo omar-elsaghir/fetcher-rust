@@ -39,6 +39,68 @@ pub struct BootstrapProgress {
     pub percent: u8,
 }
 
+
+const FFMPEG_MIRRORS: &[&str] = &[
+    "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+];
+
+/// Full error chain, e.g. "error sending request: connection error: dns error: ..."
+pub fn err_chain(e: &dyn std::error::Error) -> String {
+    let mut out = e.to_string();
+    let mut src = e.source();
+    while let Some(s) = src {
+        out.push_str(&format!(" -> {s}"));
+        src = s.source();
+    }
+    out
+}
+
+fn build_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .user_agent("Fetcher/1.0")
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .read_timeout(std::time::Duration::from_secs(45))
+        .build()
+        .map_err(|e| format!("HTTP client error: {}", err_chain(&e)))
+}
+
+async fn retry_async<T, F, Fut>(what: &str, app: &AppHandle, mut op: F) -> Result<T, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    let mut last = String::new();
+    for attempt in 1..=3u64 {
+        match op().await {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                last = e;
+                if attempt < 3 {
+                    emit_bootstrap(app, &format!("{what} failed, retrying ({attempt}/3)..."), 0);
+                    tokio::time::sleep(std::time::Duration::from_secs(2 * attempt)).await;
+                }
+            }
+        }
+    }
+    Err(last)
+}
+
+async fn download_ffmpeg_zip<F: Fn(u8) + Copy>(
+    app: &AppHandle,
+    client: &reqwest::Client,
+    on_pct: F,
+) -> Result<Vec<u8>, String> {
+    let mut errors = Vec::new();
+    for url in FFMPEG_MIRRORS {
+        match retry_async("FFmpeg download", app, || download_bytes(client, url, on_pct)).await {
+            Ok(b) => return Ok(b),
+            Err(e) => errors.push(format!("{url}: {e}")),
+        }
+    }
+    Err(format!("All FFmpeg sources failed:\n{}", errors.join("\n")))
+}
+
 pub fn tools_storage_dir() -> PathBuf {
     if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
         return PathBuf::from(local_app).join("fetcher-rust").join("tools");
@@ -179,25 +241,24 @@ pub async fn bootstrap_missing_tools(
     let dir = tools_storage_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("Could not create tools dir: {e}"))?;
 
-    let client = reqwest::Client::builder()
-        .user_agent("Fetcher/1.0")
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let client = build_client()?;
 
     if !status.yt_dlp.available {
         emit_bootstrap(app, "Downloading yt-dlp.exe...", 10);
         let file_name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
         let url = format!("https://github.com/yt-dlp/yt-dlp/releases/latest/download/{file_name}");
-        download_file(&client, &url, &dir.join(file_name), |pct| {
-            emit_bootstrap(app, "Downloading yt-dlp.exe...", 10 + (pct / 3));
+        let dest = dir.join(file_name);
+        retry_async("yt-dlp download", app, || {
+            download_file(&client, &url, &dest, |pct| {
+                emit_bootstrap(app, "Downloading yt-dlp.exe...", 10 + (pct / 3));
+            })
         })
         .await?;
     }
 
     if !status.ffmpeg.available && cfg!(windows) {
         emit_bootstrap(app, "Downloading FFmpeg essentials (~90 MB)...", 45);
-        let url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
-        let zip_bytes = download_bytes(&client, url, |pct| {
+        let zip_bytes = download_ffmpeg_zip(app, &client, |pct| {
             emit_bootstrap(app, "Downloading FFmpeg essentials...", 45 + (pct / 2));
         })
         .await?;
@@ -220,10 +281,7 @@ pub async fn update_tools(
     let dir = tools_storage_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("Could not create tools dir: {e}"))?;
 
-    let client = reqwest::Client::builder()
-        .user_agent("Fetcher/1.0")
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let client = build_client()?;
 
     let mut ytdlp_updated = false;
     if status.yt_dlp.available {
@@ -243,16 +301,18 @@ pub async fn update_tools(
         emit_bootstrap(app, "Downloading latest yt-dlp.exe...", 20);
         let file_name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
         let url = format!("https://github.com/yt-dlp/yt-dlp/releases/latest/download/{file_name}");
-        download_file(&client, &url, &dir.join(file_name), |pct| {
-            emit_bootstrap(app, "Downloading latest yt-dlp.exe...", 20 + (pct / 3));
+        let dest = dir.join(file_name);
+        retry_async("yt-dlp download", app, || {
+            download_file(&client, &url, &dest, |pct| {
+                emit_bootstrap(app, "Downloading latest yt-dlp.exe...", 20 + (pct / 3));
+            })
         })
         .await?;
     }
 
     if (update_ffmpeg || !status.ffmpeg.available) && cfg!(windows) {
         emit_bootstrap(app, "Downloading latest FFmpeg essentials...", 55);
-        let url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
-        let zip_bytes = download_bytes(&client, url, |pct| {
+        let zip_bytes = download_ffmpeg_zip(app, &client, |pct| {
             emit_bootstrap(app, "Downloading latest FFmpeg...", 55 + (pct * 2 / 5));
         })
         .await?;
@@ -284,7 +344,7 @@ async fn download_file<F: Fn(u8)>(
         .get(url)
         .send()
         .await
-        .map_err(|e| format!("Download failed: {e}"))?;
+        .map_err(|e| format!("Download failed: {}", err_chain(&e)))?;
     if !resp.status().is_success() {
         return Err(format!("HTTP {} downloading {url}", resp.status()));
     }
@@ -295,7 +355,7 @@ async fn download_file<F: Fn(u8)>(
     let mut downloaded = 0_u64;
 
     while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|e| format!("Stream read error: {e}"))?;
+        let bytes = chunk.map_err(|e| format!("Stream read error: {}", err_chain(&e)))?;
         std::io::Write::write_all(&mut out, &bytes).map_err(|e| format!("Write error: {e}"))?;
         downloaded += bytes.len() as u64;
         if total > 0 {
@@ -317,7 +377,7 @@ async fn download_bytes<F: Fn(u8)>(
         .get(url)
         .send()
         .await
-        .map_err(|e| format!("Download failed: {e}"))?;
+        .map_err(|e| format!("Download failed: {}", err_chain(&e)))?;
     if !resp.status().is_success() {
         return Err(format!("HTTP {} downloading {url}", resp.status()));
     }
@@ -325,7 +385,7 @@ async fn download_bytes<F: Fn(u8)>(
     let mut buf = Vec::new();
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|e| format!("Stream error: {e}"))?;
+        let bytes = chunk.map_err(|e| format!("Stream error: {}", err_chain(&e)))?;
         buf.extend_from_slice(&bytes);
         if total > 0 {
             let pct = ((buf.len() as u64 * 100) / total).min(100) as u8;
