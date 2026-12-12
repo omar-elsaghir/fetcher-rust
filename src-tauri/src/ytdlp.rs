@@ -122,7 +122,7 @@ impl FormatOption {
             return if prefer_m3u8 {
                 Some("(ba[protocol^=m3u8])/ba/b".to_string())
             } else {
-                None
+                Some("ba/b".to_string())
             };
         }
         let h = if self.max_height() > 0 {
@@ -210,11 +210,12 @@ fn append_runtime_flags(
 ) {
     let is_yt_dlp = Path::new(yt_dlp_exe)
         .file_name()
-        .map(|n| n.to_string_lossy().to_ascii_lowercase().contains("yt-dlp"))
+        .map(|n| !n.to_string_lossy().to_ascii_lowercase().contains("youtube-dl"))
         .unwrap_or(true);
     if !is_yt_dlp {
         return;
     }
+    cmd.push("--ignore-config".to_string());
     for rt in js_runtimes {
         cmd.push("--js-runtimes".to_string());
         cmd.push(rt.clone());
@@ -232,7 +233,7 @@ fn append_runtime_flags(
         }
         if !aria2c_path.trim().is_empty() {
             cmd.push("--downloader".to_string());
-            cmd.push("http,https:aria2c".to_string());
+            cmd.push(format!("http,https:{}", aria2c_path.trim()));
             cmd.push("--downloader-args".to_string());
             cmd.push("aria2c:-x 16 -s 16 -k 1M --summary-interval=1".to_string());
         }
@@ -562,11 +563,14 @@ pub fn build_download_args(
             .unwrap_or_else(|| "inf".to_string());
         args.push("--download-sections".to_string());
         args.push(format!("*{s_expr}-{e_expr}"));
+        args.push("--force-keyframes-at-cuts".to_string());
     }
 
     if options.embed_metadata && options.format != FormatOption::SingleStreamMp4 {
         args.push("--embed-metadata".to_string());
-        args.push("--embed-thumbnail".to_string());
+        if options.format != FormatOption::AudioWav {
+            args.push("--embed-thumbnail".to_string());
+        }
     }
 
     if options.embed_subtitles && options.format.supports_subtitles() {
@@ -584,6 +588,9 @@ pub fn build_download_args(
         args.push(expr);
         args.push("--embed-subs".to_string());
     }
+
+    args.push("--trim-filenames".to_string());
+    args.push("180".to_string());
 
     if let Some(tmp) = temp_dir {
         args.push("-P".to_string());
@@ -643,6 +650,13 @@ pub async fn download_media(
         });
     }
 
+    struct TempDirGuard(PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     let temp_work_dir = std::env::temp_dir().join(format!(
         "fetcher_work_{}",
         std::time::SystemTime::now()
@@ -650,9 +664,9 @@ pub async fn download_media(
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     ));
-    let _ = fs::create_dir_all(&temp_work_dir);
-
     let args = build_download_args(yt_dlp_exe, &options, Some(&temp_work_dir))?;
+    let _ = fs::create_dir_all(&temp_work_dir);
+    let _temp_guard = TempDirGuard(temp_work_dir.clone());
     emit_log(&format!("Running: {yt_dlp_exe} {}", args.join(" ")));
 
     let mut cmd = Command::new(yt_dlp_exe);
@@ -1136,5 +1150,54 @@ mod tests {
                 serde_json::from_str(&format!("\"{key}\"")).expect("valid format key");
             assert_eq!(parsed.key_str(), key);
         }
+    }
+
+    #[test]
+    fn test_format_selector_and_extract_output_path() {
+        assert_eq!(
+            FormatOption::AudioMp3.format_selector(false),
+            Some("ba/b".to_string())
+        );
+        assert_eq!(
+            FormatOption::AudioWav.format_selector(true),
+            Some("(ba[protocol^=m3u8])/ba/b".to_string())
+        );
+        assert_eq!(
+            extract_output_path("[Merger] Merging formats into \"C:\\Videos\\test.mp4\""),
+            Some("C:\\Videos\\test.mp4".to_string())
+        );
+        assert_eq!(
+            extract_output_path("[download] Destination: C:\\Videos\\clip.mp4"),
+            Some("C:\\Videos\\clip.mp4".to_string())
+        );
+    }
+
+    #[test]
+    fn test_build_download_args_flags_and_guards() {
+        let base_opts = DownloadOptions {
+            url: "https://example.com/watch?v=12345678901".to_string(),
+            output_dir: "C:\\Downloads".to_string(),
+            format: FormatOption::AudioWav,
+            audio_bitrate: "192".to_string(),
+            clip_start: "00:10".to_string(),
+            clip_end: "00:25".to_string(),
+            embed_metadata: true,
+            embed_subtitles: false,
+            subtitle_lang: "en".to_string(),
+            speed_boost: false,
+            force_ipv4: true,
+            ffmpeg_path: "".to_string(),
+            aria2c_path: "".to_string(),
+            js_runtimes: vec![],
+            cookies_browser: "none".to_string(),
+            download_playlist: false,
+        };
+        let args = build_download_args("ytdlp.exe", &base_opts, None).unwrap();
+        assert!(args.contains(&"--ignore-config".to_string()));
+        assert!(args.contains(&"--trim-filenames".to_string()));
+        assert!(args.contains(&"--force-keyframes-at-cuts".to_string()));
+        assert!(args.contains(&"--embed-metadata".to_string()));
+        assert!(!args.contains(&"--embed-thumbnail".to_string()));
+        assert!(args.contains(&"-4".to_string()));
     }
 }

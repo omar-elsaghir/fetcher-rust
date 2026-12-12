@@ -1,6 +1,6 @@
 [package]
 name = "fetcher-rust"
-version = "1.0.2"
+version = "1.0.3"
 description = "Fast GPU-lightweight media downloader powered by Rust, Tauri, yt-dlp, and FFmpeg"
 authors = ["Omar Ramadan"]
 edition = "2021"

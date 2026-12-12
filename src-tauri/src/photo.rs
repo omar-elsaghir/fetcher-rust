@@ -43,13 +43,15 @@ pub fn is_no_video_error(msg: &str) -> bool {
 }
 
 pub fn unescape_html(text: &str) -> String {
-    text.replace("&amp;", "&")
+    text.replace("\\/", "/")
+        .replace("\\u0026", "&")
+        .replace("\\u003d", "=")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
         .replace("&#x27;", "'")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
-        .replace("\\/", "/")
+        .replace("&amp;", "&")
 }
 
 pub fn extract_all_images(html: &str, page_url: &str) -> Vec<String> {
@@ -73,7 +75,7 @@ pub fn extract_all_images(html: &str, page_url: &str) -> Vec<String> {
     }
 
     if lower_page.contains("instagram.com") {
-        let re = Regex::new(r#"(?i)"display_url"\s*:\s*"(https:[^"\\]*(?:\\/[^"\\]*)*)""#)
+        let re = Regex::new(r#"(?i)"display_url"\s*:\s*"(https:[^"\\]*(?:\\.[^"\\]*)*)""#)
             .expect("valid regex");
         for cap in re.captures_iter(html) {
             if let Some(m) = cap.get(1) {
@@ -249,6 +251,12 @@ where
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_ascii_lowercase();
+        if !ct.is_empty()
+            && !ct.starts_with("image/")
+            && !ct.contains("application/octet-stream")
+        {
+            return Err(format!("Expected an image response, got content-type: {ct}"));
+        }
         let ext = ext_from_ct_or_url(&ct, target);
         let stem = if total_items > 1 {
             format!("{}_{}", info.title, idx + 1)
@@ -277,13 +285,13 @@ where
                 format!("Write error: {e}")
             })?;
             downloaded += bytes.len() as i64;
-            let base_pct = ((idx * 100) / total_items) as u8;
+            let base_pct = (idx * 100) / total_items;
             let item_pct = if total_bytes > 0 {
-                ((downloaded * 100) / total_bytes).min(99) as u8
+                ((downloaded as usize * 100) / (total_bytes as usize)).min(99)
             } else {
                 50
             };
-            let pct = (base_pct + (item_pct / total_items as u8)).clamp(15, 99);
+            let pct = (base_pct + (item_pct / total_items)).clamp(15, 99) as u8;
             let detail = if total_items > 1 {
                 format!("({}/{}) {}", idx + 1, total_items, format_bytes(downloaded))
             } else {
@@ -363,8 +371,10 @@ mod tests {
         let reddit = extract_all_images(reddit_html, "https://www.reddit.com/gallery/123");
         assert_eq!(reddit.len(), 2);
 
-        let ig_html = r#"{"display_url":"https:\/\/scontent.cdninstagram.com\/a.jpg","display_url":"https:\/\/scontent.cdninstagram.com\/b.jpg"}"#;
+        let ig_html = r#"{"display_url":"https:\/\/scontent.cdninstagram.com\/a.jpg?oh=1\u0026oe=2","display_url":"https:\/\/scontent.cdninstagram.com\/b.jpg"}"#;
         let ig = extract_all_images(ig_html, "https://www.instagram.com/p/xyz/");
         assert_eq!(ig.len(), 2);
+        assert_eq!(ig[0], "https://scontent.cdninstagram.com/a.jpg?oh=1&oe=2");
+        assert_eq!(unescape_html("&amp;quot;hello&amp;"), "&quot;hello&");
     }
 }

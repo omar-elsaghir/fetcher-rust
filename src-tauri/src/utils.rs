@@ -2,13 +2,13 @@ use std::path::{Path, PathBuf};
 
 pub fn is_valid_http_url(url: &str) -> bool {
     let trimmed = url.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
         return false;
     }
-    let lower = trimmed.to_ascii_lowercase();
-    (lower.starts_with("http://") || lower.starts_with("https://"))
-        && trimmed.len() > 10
-        && !trimmed.chars().any(char::is_whitespace)
+    let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+        return false;
+    };
+    matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
 }
 
 pub fn parse_time_to_seconds(raw: &str) -> Result<Option<f64>, String> {
@@ -75,20 +75,53 @@ pub fn format_bytes(bytes: i64) -> String {
     format!("{val:.2} {}", units[idx])
 }
 
+fn is_windows_reserved_name(stem: &str) -> bool {
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 pub fn sanitize_filename(name: &str) -> String {
     let cleaned: String = name
         .chars()
+        .filter(|c| !c.is_control())
         .map(|c| match c {
-            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\r' | '\n' => '_',
+            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
             _ => c,
         })
         .collect();
-    let trimmed = cleaned.trim();
+    let trimmed = cleaned.trim().trim_end_matches(['.', ' ']);
     let limited: String = trimmed.chars().take(100).collect();
-    if limited.trim().is_empty() {
+    let final_name = limited.trim().trim_end_matches(['.', ' ']);
+    if final_name.is_empty() {
         "media".to_string()
+    } else if is_windows_reserved_name(final_name) {
+        format!("_{final_name}")
     } else {
-        limited.trim().to_string()
+        final_name.to_string()
     }
 }
 

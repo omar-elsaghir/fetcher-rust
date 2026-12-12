@@ -115,7 +115,6 @@ pub fn tools_storage_dir() -> PathBuf {
 
 fn candidate_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    dirs.push(PathBuf::from("tools"));
     dirs.push(tools_storage_dir());
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
@@ -213,7 +212,7 @@ pub fn detect_js_runtimes() -> Vec<String> {
 }
 
 pub fn detect_tools(custom_ytdlp: Option<&str>, custom_ffmpeg: Option<&str>) -> ToolBundleStatus {
-    let yt_dlp = find_tool(custom_ytdlp, &["yt-dlp", "youtube-dl"], "--version");
+    let yt_dlp = find_tool(custom_ytdlp, &["yt-dlp"], "--version");
     let ffmpeg = find_tool(custom_ffmpeg, &["ffmpeg"], "-version");
     let ffprobe = find_tool(None, &["ffprobe"], "-version");
     let aria2c = find_tool(None, &["aria2c"], "--version");
@@ -243,27 +242,43 @@ pub async fn bootstrap_missing_tools(
 
     let client = build_client()?;
 
+    let mut errors = Vec::new();
+
     if !status.yt_dlp.available {
         emit_bootstrap(app, "Downloading yt-dlp.exe...", 10);
         let file_name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
         let url = format!("https://github.com/yt-dlp/yt-dlp/releases/latest/download/{file_name}");
         let dest = dir.join(file_name);
-        retry_async("yt-dlp download", app, || {
+        if let Err(e) = retry_async("yt-dlp download", app, || {
             download_file(&client, &url, &dest, |pct| {
                 emit_bootstrap(app, "Downloading yt-dlp.exe...", 10 + (pct / 3));
             })
         })
-        .await?;
+        .await
+        {
+            errors.push(format!("yt-dlp: {e}"));
+        }
     }
 
     if !status.ffmpeg.available && cfg!(windows) {
         emit_bootstrap(app, "Downloading FFmpeg essentials (~90 MB)...", 45);
-        let zip_bytes = download_ffmpeg_zip(app, &client, |pct| {
+        match download_ffmpeg_zip(app, &client, |pct| {
             emit_bootstrap(app, "Downloading FFmpeg essentials...", 45 + (pct / 2));
         })
-        .await?;
-        emit_bootstrap(app, "Extracting ffmpeg.exe & ffprobe.exe...", 96);
-        extract_ffmpeg_from_zip(&zip_bytes, &dir)?;
+        .await
+        {
+            Ok(zip_bytes) => {
+                emit_bootstrap(app, "Extracting ffmpeg.exe & ffprobe.exe...", 96);
+                if let Err(e) = extract_ffmpeg_from_zip(&zip_bytes, &dir) {
+                    errors.push(format!("FFmpeg extract: {e}"));
+                }
+            }
+            Err(e) => errors.push(format!("FFmpeg: {e}")),
+        }
+    }
+
+    if !errors.is_empty() {
+        return Err(errors.join("\n"));
     }
 
     emit_bootstrap(app, "Tools ready", 100);

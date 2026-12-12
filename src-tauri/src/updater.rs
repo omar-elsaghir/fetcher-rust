@@ -9,8 +9,38 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-pub const APP_VERSION: &str = "1.0.1";
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DEFAULT_REPO: &str = "omar-elsaghir/fetcher-rust";
+
+fn is_valid_repo_slug(slug: &str) -> bool {
+    let mut parts = slug.split('/');
+    let (Some(owner), Some(repo), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let valid_part = |p: &str| {
+        !p.is_empty()
+            && p != "."
+            && p != ".."
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+    };
+    valid_part(owner) && valid_part(repo)
+}
+
+fn is_allowed_update_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    host.eq_ignore_ascii_case("github.com")
+        || host.eq_ignore_ascii_case("objects.githubusercontent.com")
+        || host.eq_ignore_ascii_case("release-assets.githubusercontent.com")
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -70,6 +100,9 @@ pub async fn check_for_updates(repo: Option<&str>) -> Result<UpdateInfo, String>
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_REPO);
+    if !is_valid_repo_slug(slug) {
+        return Err("Invalid GitHub repository slug.".to_string());
+    }
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
@@ -141,6 +174,13 @@ pub async fn check_for_updates(repo: Option<&str>) -> Result<UpdateInfo, String>
 }
 
 pub async fn download_and_apply_app_update(exe_url: &str) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Err("Self-update is only supported on Windows.".to_string());
+    }
+    if !is_allowed_update_url(exe_url) {
+        return Err("Update URL must be an HTTPS GitHub release URL.".to_string());
+    }
+
     let current_exe =
         std::env::current_exe().map_err(|e| format!("Cannot locate current exe: {e}"))?;
     let staged_exe = current_exe.with_extension("exe.new");
@@ -155,7 +195,7 @@ pub async fn download_and_apply_app_update(exe_url: &str) -> Result<(), String> 
         .get(exe_url)
         .send()
         .await
-        .map_err(|e| format!("Update download failed: {e}"))?;
+        .map_err(|e| format!("Update download failed: {}", crate::tools::err_chain(&e)))?;
     if !resp.status().is_success() {
         return Err(format!("Update download returned HTTP {}", resp.status()));
     }
@@ -167,11 +207,10 @@ pub async fn download_and_apply_app_update(exe_url: &str) -> Result<(), String> 
 
     #[cfg(windows)]
     {
+        let staged = staged_exe.to_string_lossy();
+        let current = current_exe.to_string_lossy();
         let cmd_str = format!(
-            "timeout /t 2 /nobreak >nul & move /y \"{}\" \"{}\" & start \"\" \"{}\"",
-            staged_exe.to_string_lossy(),
-            current_exe.to_string_lossy(),
-            current_exe.to_string_lossy()
+            "for /L %i in (1,1,15) do (ping -n 2 127.0.0.1 >nul & move /y \"{staged}\" \"{current}\" >nul 2>&1 && (start \"\" \"{current}\" & exit /b 0))"
         );
         Command::new("cmd")
             .args(["/c", &cmd_str])
@@ -193,5 +232,20 @@ mod tests {
         assert!(is_newer_version("1.1.0", "1.0.9"));
         assert!(!is_newer_version("v1.0.1", "1.0.1"));
         assert!(!is_newer_version("0.9.9", "1.0.1"));
+    }
+
+    #[test]
+    fn test_security_validators() {
+        assert!(is_valid_repo_slug("omar-elsaghir/fetcher-rust"));
+        assert!(!is_valid_repo_slug("omar-elsaghir/fetcher-rust/extra"));
+        assert!(!is_valid_repo_slug("../evil"));
+        assert!(is_allowed_update_url(
+            "https://github.com/omar-elsaghir/fetcher-rust/releases/download/v1.0.2/fetcher-rust.exe"
+        ));
+        assert!(is_allowed_update_url(
+            "https://objects.githubusercontent.com/some/asset"
+        ));
+        assert!(!is_allowed_update_url("http://github.com/a/b"));
+        assert!(!is_allowed_update_url("https://evil.example.com/fetcher-rust.exe"));
     }
 }
