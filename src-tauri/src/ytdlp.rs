@@ -733,7 +733,7 @@ pub async fn download_media(
     }
     drop(tx);
 
-    let mut recent_lines = Vec::new();
+    let mut recent_lines = std::collections::VecDeque::with_capacity(30);
     let mut detected_path: Option<String> = None;
     let mut current_pct = 0_u8;
 
@@ -744,9 +744,9 @@ pub async fn download_media(
         }
         emit_log(&line);
         if recent_lines.len() >= 30 {
-            recent_lines.remove(0);
+            recent_lines.pop_front();
         }
-        recent_lines.push(line.clone());
+        recent_lines.push_back(line.clone());
 
         if let Some(p) = extract_output_path(&line) {
             detected_path = Some(p);
@@ -774,7 +774,8 @@ pub async fn download_media(
         });
     }
 
-    let joined_recent = recent_lines.join("\n");
+    let recent_vec: Vec<String> = recent_lines.into_iter().collect();
+    let joined_recent = recent_vec.join("\n");
     if exit_code != 0
         && has_browser_cookies(&options.cookies_browser)
         && is_cookie_database_locked_error(&joined_recent)
@@ -817,7 +818,7 @@ pub async fn download_media(
         }
     });
     let error_summary = if exit_code != 0 {
-        Some(classify_error(&recent_lines, exit_code))
+        Some(classify_error(&recent_vec, exit_code))
     } else {
         None
     };
@@ -830,11 +831,16 @@ pub async fn download_media(
 }
 
 pub fn parse_progress_line(line: &str, fallback_pct: u8) -> Option<(u8, String, String)> {
-    let dl_re = Regex::new(
-        r"\[download\]\s+(\d+(?:\.\d+)?)%(?:\s+of\s+~?\s*(\S+))?(?:\s+at\s+(\S+))?(?:\s+ETA\s+(\S+))?",
-    )
-    .ok()?;
-    if let Some(cap) = dl_re.captures(line) {
+    static DL_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(
+            r"\[download\]\s+(\d+(?:\.\d+)?)%(?:\s+of\s+~?\s*(\S+))?(?:\s+at\s+(\S+))?(?:\s+ETA\s+(\S+))?",
+        )
+        .expect("valid download regex")
+    });
+    static FF_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"time=(\d+:\d+:\d+(?:\.\d+)?)").expect("valid ffmpeg time regex")
+    });
+    if let Some(cap) = DL_RE.captures(line) {
         let pct = cap
             .get(1)
             .and_then(|m| m.as_str().parse::<f64>().ok())
@@ -868,15 +874,13 @@ pub fn parse_progress_line(line: &str, fallback_pct: u8) -> Option<(u8, String, 
         return Some((fallback_pct.max(99), "Moving final file to destination...".to_string(), String::new()));
     }
     if line.contains("time=") && (line.contains("bitrate=") || line.contains("speed=")) {
-        if let Ok(ff_re) = Regex::new(r"time=(\d+:\d+:\d+(?:\.\d+)?)") {
-            if let Some(cap) = ff_re.captures(line) {
-                if let Some(m) = cap.get(1) {
-                    return Some((
-                        fallback_pct.max(30),
-                        "Processing stream with FFmpeg...".to_string(),
-                        format!("time {}", m.as_str()),
-                    ));
-                }
+        if let Some(cap) = FF_RE.captures(line) {
+            if let Some(m) = cap.get(1) {
+                return Some((
+                    fallback_pct.max(30),
+                    "Processing stream with FFmpeg...".to_string(),
+                    format!("time {}", m.as_str()),
+                ));
             }
         }
     }
@@ -884,19 +888,22 @@ pub fn parse_progress_line(line: &str, fallback_pct: u8) -> Option<(u8, String, 
 }
 
 pub fn extract_output_path(line: &str) -> Option<String> {
-    let patterns = [
-        r#"\[MoveFiles\]\s+Moving file ".+?" to "(.+)""#,
-        r#"\[Merger\]\s+Merging formats into "(.+)""#,
-        r"\[ExtractAudio\]\s+Destination:\s+(.+)",
-        r"\[download\]\s+Destination:\s+(.+)",
-        r"\[download\]\s+(.+?)\s+has already been downloaded",
-    ];
-    for pat in patterns {
-        if let Ok(re) = Regex::new(pat) {
-            if let Some(cap) = re.captures(line) {
-                if let Some(m) = cap.get(1) {
-                    return Some(m.as_str().trim().to_string());
-                }
+    static PATH_REGEXES: std::sync::LazyLock<Vec<Regex>> = std::sync::LazyLock::new(|| {
+        [
+            r#"\[MoveFiles\]\s+Moving file ".+?" to "(.+)""#,
+            r#"\[Merger\]\s+Merging formats into "(.+)""#,
+            r"\[ExtractAudio\]\s+Destination:\s+(.+)",
+            r"\[download\]\s+Destination:\s+(.+)",
+            r"\[download\]\s+(.+?)\s+has already been downloaded",
+        ]
+        .into_iter()
+        .map(|p| Regex::new(p).expect("valid output path regex"))
+        .collect()
+    });
+    for re in PATH_REGEXES.iter() {
+        if let Some(cap) = re.captures(line) {
+            if let Some(m) = cap.get(1) {
+                return Some(m.as_str().trim().to_string());
             }
         }
     }

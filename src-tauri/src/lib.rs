@@ -19,11 +19,15 @@ fn get_default_output_dir() -> String {
 }
 
 #[tauri::command]
-fn detect_tools(
+async fn detect_tools(
     custom_ytdlp: Option<String>,
     custom_ffmpeg: Option<String>,
-) -> tools::ToolBundleStatus {
-    tools::detect_tools(custom_ytdlp.as_deref(), custom_ffmpeg.as_deref())
+) -> Result<tools::ToolBundleStatus, String> {
+    tokio::task::spawn_blocking(move || {
+        tools::detect_tools(custom_ytdlp.as_deref(), custom_ffmpeg.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Tool detection failed: {e}"))
 }
 
 #[tauri::command]

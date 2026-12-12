@@ -125,16 +125,37 @@ let toolStatus: ToolBundleStatus | null = null;
 let customYtDlp = localStorage.getItem("customYtDlp") || "";
 let customFfmpeg = localStorage.getItem("customFfmpeg") || "";
 let lastDownloadedFile = localStorage.getItem("lastDownloadedFile") || "";
-let recentFiles: string[] = JSON.parse(localStorage.getItem("recentFiles") || "[]");
+function loadRecentFiles(): string[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem("recentFiles") || "[]");
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+let recentFiles: string[] = loadRecentFiles();
 let currentDuration = -1;
 let currentSizes: Record<string, number> = {};
 let sliderStart = 0;
 let sliderEnd = 0;
 let syncingClip = false;
 let isDownloading = false;
+let downloadCancelled = false;
+let inspectSeq = 0;
 let autoInspectTimer: number | undefined;
 let lastInspectedUrl = "";
 const queue: Array<Record<string, unknown>> = [];
+const logLines: string[] = [];
+
+async function copyToClipboard(text: string, label = "Copied to clipboard") {
+  try {
+    await navigator.clipboard.writeText(text);
+    stageLabel.textContent = label;
+  } catch (err) {
+    appendLog(`Clipboard error: ${err}`);
+  }
+}
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "Unknown";
@@ -176,8 +197,17 @@ function isValidHttpUrl(url: string): boolean {
 }
 
 function appendLog(line: string) {
-  logOutput.textContent += `${line}\n`;
+  logLines.push(line);
+  if (logLines.length > 500) {
+    logLines.splice(0, logLines.length - 500);
+  }
+  logOutput.textContent = `${logLines.join("\n")}\n`;
   logOutput.scrollTop = logOutput.scrollHeight;
+}
+
+function clearLog() {
+  logLines.length = 0;
+  logOutput.textContent = "";
 }
 
 function getClipScale(): number {
@@ -274,6 +304,7 @@ function setBusy(busy: boolean) {
 async function runInspect(urlOverride?: string) {
   const url = (urlOverride ?? urlInput.value).trim();
   if (!isValidHttpUrl(url) || !toolStatus?.ytDlp.available) return;
+  const seq = ++inspectSeq;
   lastInspectedUrl = url;
   stageLabel.textContent = "Inspecting URL...";
   mediaTitle.textContent = "Inspecting...";
@@ -289,6 +320,7 @@ async function runInspect(urlOverride?: string) {
       cookiesBrowser: cookiesSelect.value,
       url,
     });
+    if (seq !== inspectSeq) return;
     currentDuration = info.durationSeconds > 1 ? Math.round(info.durationSeconds) : info.durationSeconds;
     currentSizes = info.estimatedSizes || {};
     sliderStart = 0;
@@ -310,6 +342,7 @@ async function runInspect(urlOverride?: string) {
     }
     stageLabel.textContent = "Ready";
   } catch (err) {
+    if (seq !== inspectSeq) return;
     stageLabel.textContent = "Inspect failed";
     mediaTitle.textContent = "Could not inspect media";
     mediaMeta.textContent = String(err);
@@ -347,13 +380,14 @@ function buildOptions(overrideUrl?: string): Record<string, unknown> | null {
   };
 }
 
-async function runDownload(options: Record<string, unknown>) {
+async function runDownload(options: Record<string, unknown>, isQueuedNext = false) {
   if (!toolStatus?.ytDlp.available) return;
   setBusy(true);
+  downloadCancelled = false;
   progressFill.style.width = "0%";
   stageLabel.textContent = "Starting download...";
   detailLabel.textContent = "";
-  if (queue.length === 0) logOutput.textContent = "";
+  if (!isQueuedNext) clearLog();
 
   try {
     const res = await invoke<DownloadResult>("start_download", {
@@ -373,6 +407,7 @@ async function runDownload(options: Record<string, unknown>) {
         detailLabel.textContent = res.outputFile.split(/[\\/]/).pop() || res.outputFile;
       }
     } else if (res.exitCode === -1) {
+      downloadCancelled = true;
       stageLabel.textContent = "Download cancelled";
       appendLog("--- Cancelled ---");
     } else {
@@ -386,10 +421,10 @@ async function runDownload(options: Record<string, unknown>) {
     appendLog(`ERROR: ${err}`);
   } finally {
     setBusy(false);
-    if (queue.length > 0 && stageLabel.textContent !== "Download cancelled") {
+    if (queue.length > 0 && !downloadCancelled) {
       const next = queue.shift();
       queueBtn.textContent = `Queue (${queue.length})`;
-      if (next) void runDownload(next);
+      if (next) void runDownload(next, true);
     }
   }
 }
@@ -521,9 +556,13 @@ urlInput.addEventListener("input", () => {
 });
 
 pasteBtn.onclick = async () => {
-  const txt = (await navigator.clipboard.readText()).trim();
-  urlInput.value = txt;
-  urlInput.dispatchEvent(new Event("input"));
+  try {
+    const txt = (await navigator.clipboard.readText()).trim();
+    urlInput.value = txt;
+    urlInput.dispatchEvent(new Event("input"));
+  } catch (err) {
+    appendLog(`Clipboard read error: ${err}`);
+  }
 };
 inspectBtn.onclick = () => void runInspect();
 
@@ -545,7 +584,7 @@ linksBtn.onclick = async () => {
     box.readOnly = true;
     box.value = urls.join("\n");
     showModal("Direct Stream URLs", box, [
-      { label: "Copy All", cls: "primary", onClick: () => navigator.clipboard.writeText(box.value) },
+      { label: "Copy All", cls: "primary", onClick: () => void copyToClipboard(box.value, "Links copied to clipboard!") },
       { label: "Close", onClick: () => modalDialog.close() },
     ]);
     stageLabel.textContent = `Extracted ${urls.length} link(s)`;
@@ -567,14 +606,13 @@ discordBtn.onclick = async () => {
       cookiesBrowser: cookiesSelect.value,
       url,
     });
-    await navigator.clipboard.writeText(link);
-    stageLabel.textContent = "Discord link copied to clipboard!";
+    await copyToClipboard(link, "Discord link copied to clipboard!");
     const box = document.createElement("textarea");
     box.className = "modal-textarea";
     box.readOnly = true;
     box.value = link;
     showModal("Discord Shareable Link (Copied)", box, [
-      { label: "Copy Again", cls: "primary", onClick: () => navigator.clipboard.writeText(link) },
+      { label: "Copy Again", cls: "primary", onClick: () => void copyToClipboard(link, "Discord link copied to clipboard!") },
       { label: "Open in Browser", onClick: () => void openUrl(link) },
       { label: "Close", onClick: () => modalDialog.close() },
     ]);
@@ -593,8 +631,8 @@ browseDirBtn.onclick = async () => {
 };
 openDirBtn.onclick = () => void openPath(outputDirInput.value);
 openLastBtn.onclick = () => { if (lastDownloadedFile) void openPath(lastDownloadedFile); };
-copyLogBtn.onclick = () => void navigator.clipboard.writeText(logOutput.textContent || "");
-clearLogBtn.onclick = () => { logOutput.textContent = ""; };
+copyLogBtn.onclick = () => void copyToClipboard(logOutput.textContent || "", "Log copied to clipboard!");
+clearLogBtn.onclick = () => clearLog();
 
 formatSelect.onchange = () => {
   localStorage.setItem("format", formatSelect.value);
@@ -651,7 +689,11 @@ queueBtn.onclick = () => {
       onClick: () => {
         for (const line of area.value.split(/\r?\n/)) {
           const opts = buildOptions(line.trim());
-          if (opts) queue.push(opts);
+          if (opts) {
+            opts.clipStart = "";
+            opts.clipEnd = "";
+            queue.push(opts);
+          }
         }
         queueBtn.textContent = `Queue (${queue.length})`;
         modalDialog.close();
@@ -834,6 +876,9 @@ settingsBtn.onclick = () => {
             customFfmpeg: customFfmpeg || null,
           });
           applyToolStatus(updated);
+        } catch (err) {
+          appendLog(`Tool re-download failed: ${err}`);
+          stageLabel.textContent = "Tool re-download failed";
         } finally {
           setTimeout(() => bootstrapBanner.classList.add("hidden"), 1500);
         }
@@ -858,4 +903,7 @@ settingsBtn.onclick = () => {
   ]);
 };
 
-void init();
+void init().catch((err) => {
+  appendLog(`Initialization error: ${err}`);
+  stageLabel.textContent = "Initialization failed";
+});

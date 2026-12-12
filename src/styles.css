@@ -10,7 +10,7 @@
   --accent: #3b82f6;
   --accent-hover: #2563eb;
   --ok: #22c55e;
-  --warn: #ef4444;
+  --warn: #f59e0b;
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
   color-scheme: dark;
 }
@@ -27,7 +27,7 @@ html[data-theme="light"] {
   --accent: #2563eb;
   --accent-hover: #1d4ed8;
   --ok: #16a34a;
-  --warn: #dc2626;
+  --warn: #d97706;
   --shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
   color-scheme: light;
 }
@@ -57,13 +57,14 @@ html[data-theme="light"] {
 html,
 body {
   margin: 0;
-  height: 100%;
+  min-height: 100%;
   background: var(--bg-app);
   color: var(--text-primary);
   font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
   font-size: 13px;
   line-height: 1.45;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .tabular {
